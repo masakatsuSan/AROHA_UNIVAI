@@ -1,0 +1,35 @@
+{
+  "name": "@aroha/server",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "AROHA Express API server",
+  "scripts": {
+    "dev": "node --watch src/server.js",
+    "start": "node src/server.js",
+    "seed": "node scripts/seed.js",
+    "validate": "node scripts/validate.js",
+    "lint": "eslint .",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cookie-parser": "^1.4.6",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "express-rate-limit": "^8.7.6",
+    "helmet": "^7.1.0",
+    "jsonwebtoken": "^9.0.3",
+    "mongoose": "^9.13.6",
+    "pino": "^8.21.0",
+    "pino-http": "^10.2.0",
+    "zod": "^3.23.0"
+  },
+  "devDependencies": {
+    "eslint": "^8.57.0",
+    "mongodb-memory-server": "^12.0.0",
+    "supertest": "^7.0.0",
+    "vitest": "^2.1.0"
+  }
+}

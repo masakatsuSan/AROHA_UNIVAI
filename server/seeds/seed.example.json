@@ -1,0 +1,12 @@
+{
+  "$schema": "../seeds/seed.schema.json",
+  "description": "Example seed data format. Replace with real academic records. Do not invent MAKAUT records.",
+  "institutions": [],
+  "colleges": [],
+  "programmes": [],
+  "disciplines": [],
+  "academicBatches": [],
+  "curriculumVersions": [],
+  "subjects": [],
+  "subjectOfferings": []
+}

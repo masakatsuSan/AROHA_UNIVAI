@@ -1,0 +1,25 @@
+{
+  "name": "aroha",
+  "private": true,
+  "version": "0.1.0",
+  "description": "AROHA — topic-first academic learning platform (MAKAUT engineering pilot)",
+  "workspaces": [
+    "client",
+    "server"
+  ],
+  "scripts": {
+    "dev": "npm run build && node server/src/server.js",
+    "build": "npm run build --workspace=@aroha/client",
+    "start": "node server/src/server.js",
+    "dev:server": "npm run dev --workspace=@aroha/server",
+    "dev:client": "npm run dev --workspace=@aroha/client",
+    "lint": "npm run lint:server && npm run lint:client",
+    "lint:server": "npm run lint --workspace=@aroha/server",
+    "lint:client": "npm run lint --workspace=@aroha/client",
+    "test:server": "npm run test --workspace=@aroha/server"
+  },
+  "repository": {
+    "type": "git",
+    "url": "."
+  }
+}

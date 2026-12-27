@@ -1,0 +1,136 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "AROHA Academic Seed Data",
+  "description": "Seed data format for AROHA academic catalogue. References use codes (not ObjectIds) which the seed script resolves.",
+  "type": "object",
+  "properties": {
+    "institutions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "code", "slug"],
+        "properties": {
+          "name": { "type": "string" },
+          "code": { "type": "string", "pattern": "^[A-Z0-9]+$" },
+          "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "status": { "enum": ["draft", "in_review", "published", "archived"] }
+        }
+      }
+    },
+    "colleges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["institutionCode", "name", "code", "slug"],
+        "properties": {
+          "institutionCode": { "type": "string" },
+          "name": { "type": "string" },
+          "code": { "type": "string", "pattern": "^[A-Z0-9]+$" },
+          "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "status": { "enum": ["draft", "in_review", "published", "archived"] }
+        }
+      }
+    },
+    "programmes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["institutionCode", "name", "code", "slug"],
+        "properties": {
+          "institutionCode": { "type": "string" },
+          "name": { "type": "string" },
+          "code": { "type": "string", "pattern": "^[A-Z0-9]+$" },
+          "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "status": { "enum": ["draft", "in_review", "published", "archived"] }
+        }
+      }
+    },
+    "disciplines": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["institutionCode", "name", "code", "slug", "scope"],
+        "properties": {
+          "institutionCode": { "type": "string" },
+          "name": { "type": "string" },
+          "code": { "type": "string", "pattern": "^[A-Z0-9]+$" },
+          "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "scope": { "enum": ["university_wide", "selected_colleges"] },
+          "status": { "enum": ["draft", "in_review", "published", "archived"] }
+        }
+      }
+    },
+    "academicBatches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["institutionCode", "name", "year"],
+        "properties": {
+          "institutionCode": { "type": "string" },
+          "name": { "type": "string" },
+          "year": { "type": "integer", "minimum": 1900, "maximum": 2100 },
+          "status": { "enum": ["draft", "in_review", "published", "archived"] }
+        }
+      }
+    },
+    "curriculumVersions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["institutionCode", "name", "version"],
+        "properties": {
+          "institutionCode": { "type": "string" },
+          "name": { "type": "string" },
+          "version": { "type": "string" },
+          "effectiveFrom": { "type": "string", "format": "date-time" },
+          "effectiveTo": { "type": "string", "format": "date-time" },
+          "status": { "enum": ["draft", "in_review", "published", "archived"] }
+        }
+      }
+    },
+    "subjects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["institutionCode", "subjectCode", "title", "slug"],
+        "properties": {
+          "institutionCode": { "type": "string" },
+          "subjectCode": { "type": "string", "pattern": "^[A-Z0-9-]+$" },
+          "title": { "type": "string" },
+          "slug": { "type": "string", "pattern": "^[a-z0-9-]+$" },
+          "disciplineScopes": {
+            "type": "array",
+            "items": { "enum": ["COMMON", "EE", "ECE", "CSE"] }
+          },
+          "description": { "type": "string" },
+          "status": { "enum": ["draft", "in_review", "published", "archived"] }
+        }
+      }
+    },
+    "subjectOfferings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["subjectCode", "availabilityScope", "applicabilityStatus"],
+        "properties": {
+          "subjectCode": { "type": "string" },
+          "programmeCode": { "type": "string" },
+          "disciplineCode": { "type": "string" },
+          "collegeCodes": { "type": "array", "items": { "type": "string" } },
+          "academicBatchNames": { "type": "array", "items": { "type": "string" } },
+          "curriculumVersion": { "type": "string" },
+          "semesterNumber": { "type": "integer", "minimum": 1, "maximum": 12 },
+          "courseCode": { "type": "string" },
+          "credits": { "type": "integer", "minimum": 0 },
+          "availabilityScope": {
+            "enum": ["university_wide", "selected_colleges", "programme_branch_batch"]
+          },
+          "applicabilityStatus": { "enum": ["verified", "pending", "retired"] },
+          "sourceDocumentId": { "type": "string" },
+          "status": { "enum": ["draft", "in_review", "published", "archived"] }
+        }
+      }
+    }
+  },
+  "required": []
+}

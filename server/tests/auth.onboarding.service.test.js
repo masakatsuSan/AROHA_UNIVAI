@@ -196,7 +196,7 @@ describe('createOrUpdateStudentProfile', () => {
 
   it('updates an existing student profile', async () => {
     const { createOrUpdateStudentProfile } = await import('../src/modules/auth/service.js');
-    const first = await createOrUpdateStudentProfile(
+    await createOrUpdateStudentProfile(
       {
         collegeId,
         programmeId,

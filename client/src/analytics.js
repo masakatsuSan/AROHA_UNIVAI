@@ -1,3 +1,5 @@
+import { getAccessToken } from './api.js';
+
 const API_BASE = '/api/v1';
 
 const FLUSH_INTERVAL_MS = 30 * 1000;
@@ -14,10 +16,15 @@ function generateId() {
 }
 
 async function sendEvent(event, properties = {}) {
+  const token = getAccessToken();
+  if (!token) return;
   try {
     await fetch(`${API_BASE}/analytics/events`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
       credentials: 'include',
       body: JSON.stringify({
         event,

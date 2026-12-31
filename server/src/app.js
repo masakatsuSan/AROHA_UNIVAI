@@ -1,6 +1,3 @@
-import path from 'path';
-import fs from 'fs';
-import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -9,20 +6,45 @@ import pinoHttp from 'pino-http';
 import { attachRequestId } from './middleware/errorHandler.js';
 import { permissionsPolicy } from './middleware/securityHeaders.js';
 import { getDBHealth } from './config/db.js';
+import { optionalAuth } from './modules/auth/policies.js';
 import { router as catalogueRouter } from './modules/academic-catalogue/index.js';
 import { router as authRouter } from './modules/auth/index.js';
 import { router as analyticsRouter } from './modules/analytics/index.js';
 import { router as student360Router } from './modules/student360/index.js';
 import { router as contentGapsRouter } from './modules/content-gaps/index.js';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const clientDistPath = path.resolve(__dirname, '../../client/dist');
+function buildCorsOptions() {
+  const configured = (process.env.CLIENT_ORIGIN || '')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
+
+  return {
+    origin(origin, callback) {
+      if (!origin) return callback(null, true);
+      if (configured.length > 0) {
+        return callback(null, configured.includes(origin));
+      }
+      if (process.env.NODE_ENV !== 'production') {
+        try {
+          const { hostname } = new URL(origin);
+          if (hostname === 'localhost' || hostname === '127.0.0.1') {
+            return callback(null, true);
+          }
+        } catch {
+          return callback(null, false);
+        }
+      }
+      return callback(null, false);
+    },
+    credentials: true,
+  };
+}
 
 export function createApp() {
   const app = express();
 
-  app.set('trust proxy', true);
+  app.set('trust proxy', 1);
   app.use(attachRequestId);
   app.use(pinoHttp());
   app.use(
@@ -40,9 +62,9 @@ export function createApp() {
       },
     })
   );
-  app.use(cors({ origin: process.env.CLIENT_ORIGIN || true, credentials: true }));
+  app.use(cors(buildCorsOptions()));
   app.use(permissionsPolicy);
-  app.use(express.json({ limit: '1mb' }));
+  app.use(express.json({ limit: '3mb' }));
   app.use(cookieParser());
 
   app.get('/health', (req, res) => {
@@ -69,21 +91,11 @@ export function createApp() {
     });
   });
 
-  app.use('/api/v1/catalogue', catalogueRouter);
+  app.use('/api/v1/catalogue', optionalAuth, catalogueRouter);
   app.use('/api/v1/auth', authRouter);
   app.use('/api/v1/analytics', analyticsRouter);
   app.use('/api/v1/student360', student360Router);
   app.use('/api/v1/content-gaps', contentGapsRouter);
-
-  if (fs.existsSync(clientDistPath)) {
-    app.use(express.static(clientDistPath));
-    app.get('*', (req, res, next) => {
-      if (req.path.startsWith('/api/') || req.path === '/health') {
-        return next();
-      }
-      return res.sendFile(path.join(clientDistPath, 'index.html'));
-    });
-  }
 
   return app;
 }

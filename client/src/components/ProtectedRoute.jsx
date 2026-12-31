@@ -5,10 +5,10 @@ import { useAuth } from '../contexts/AuthContext.jsx';
 
 function FullScreenMessage({ message = 'Loading session...' }) {
   return (
-    <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4">
+    <div className="min-h-screen bg-[#F6F9FF] flex items-center justify-center px-4">
       <div className="text-center" role="status" aria-live="polite">
-        <span className="inline-block h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-blue-600" aria-hidden="true" />
-        <p className="mt-3 text-sm text-slate-600">{message}</p>
+        <span className="inline-block h-8 w-8 animate-spin rounded-full border-2 border-[#E2ECFF] border-t-[#2563EB]" aria-hidden="true" />
+        <p className="mt-3 text-sm text-[#475569]">{message}</p>
       </div>
     </div>
   );

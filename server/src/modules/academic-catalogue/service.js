@@ -18,6 +18,7 @@ import {
   Bookmark,
   ContentReport,
 } from './models.js';
+import { AcademicYear, Semester } from './hierarchyModels.js';
 
 import {
   generateStorageKey,
@@ -29,7 +30,6 @@ import {
 
 import { cache, makeCacheKey, invalidateCachePatterns } from '../../shared/cache/index.js';
 
-const CACHE_TTL_MS = 5 * 60 * 1000;
 const CATALOGUE_CACHE_NS = 'catalogue';
 
 const MODEL_BY_NAME = {
@@ -38,6 +38,8 @@ const MODEL_BY_NAME = {
   Programme,
   Discipline,
   AcademicBatch,
+  AcademicYear,
+  Semester,
   CurriculumVersion,
   Subject,
   SubjectOffering,
@@ -51,13 +53,16 @@ const REF_FIELDS_BY_MODEL = {
   Programme: ['institutionId'],
   Discipline: ['institutionId'],
   AcademicBatch: ['institutionId'],
+  AcademicYear: ['institutionId', 'programmeId'],
+  Semester: ['institutionId', 'programmeId', 'academicYearId'],
   CurriculumVersion: ['institutionId'],
-  Subject: ['institutionId'],
+  Subject: ['institutionId', 'programmeId', 'disciplineId', 'academicYearId', 'curriculumVersionId'],
   SubjectOffering: [
     'subjectId',
     'institutionId',
     'programmeId',
     'disciplineId',
+    'academicYearId',
     'curriculumVersionId',
   ],
   Unit: ['subjectId', 'subjectOfferingId'],
@@ -262,6 +267,34 @@ async function checkDuplicate(modelName, data, excludeId) {
       throw err;
     }
   }
+
+  if (modelName === 'AcademicYear') {
+    const existing = await AcademicYear.findOne({
+      institutionId: data.institutionId,
+      yearNumber: data.yearNumber,
+      _id: { $ne: excludeId },
+    });
+    if (existing) {
+      const err = new Error(`Academic year ${data.yearNumber} already exists for this university`);
+      err.statusCode = 409;
+      err.code = 'DUPLICATE_RECORD';
+      throw err;
+    }
+  }
+
+  if (modelName === 'Semester') {
+    const existing = await Semester.findOne({
+      institutionId: data.institutionId,
+      semesterNumber: data.semesterNumber,
+      _id: { $ne: excludeId },
+    });
+    if (existing) {
+      const err = new Error(`Semester ${data.semesterNumber} already exists for this university`);
+      err.statusCode = 409;
+      err.code = 'DUPLICATE_RECORD';
+      throw err;
+    }
+  }
 }
 
 export async function createEntity(modelName, input, actorId) {
@@ -405,8 +438,70 @@ export async function reorderEntities(modelName, parentField, parentId, ordering
   return reordered;
 }
 
-export async function getUnitTree(subjectOfferingId) {
-  const units = await Unit.find({ subjectOfferingId }).sort({ displayOrder: 1 }).lean();
+export async function ensureSubjectOffering(subjectId, actorId, actorRole) {
+  const subject = await Subject.findById(subjectId).lean();
+  if (!subject) {
+    const err = new Error('Subject not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  if (actorRole === 'operator') {
+    const hasScope = await checkSubjectScope(subject._id, actorId, actorRole);
+    if (!hasScope) {
+      const err = new Error('You are not authorized for this subject');
+      err.statusCode = 403;
+      throw err;
+    }
+  } else if (actorRole !== 'super_admin') {
+    const err = new Error('Insufficient permissions');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  let offering = await SubjectOffering.findOne({ subjectId: subject._id }).lean();
+  if (!offering) {
+    const doc = new SubjectOffering({
+      subjectId: subject._id,
+      institutionId: subject.institutionId,
+      programmeId: subject.programmeId || undefined,
+      disciplineId: subject.disciplineId || undefined,
+      curriculumVersionId: subject.curriculumVersionId || undefined,
+      academicYearId: subject.academicYearId || undefined,
+      semesterNumber: subject.semesterNumber || undefined,
+      availabilityScope: 'university_wide',
+      applicabilityStatus: 'pending',
+      createdBy: actorId,
+      updatedBy: actorId,
+    });
+    await doc.save();
+    offering = doc.toObject();
+  }
+
+  return { subject, subjectOffering: offering };
+}
+
+export async function getUnitTreeWithMeta(idOrOfferingId) {
+  let offering = await SubjectOffering.findById(idOrOfferingId).lean();
+  let subject = null;
+
+  if (offering) {
+    subject = await Subject.findById(offering.subjectId).lean();
+  } else {
+    subject = await Subject.findById(idOrOfferingId).lean();
+    if (subject) {
+      offering = await SubjectOffering.findOne({ subjectId: subject._id }).lean();
+    }
+  }
+
+  const effectiveOfferingId = offering ? offering._id : null;
+  const unitQuery = effectiveOfferingId
+    ? { subjectOfferingId: effectiveOfferingId }
+    : subject
+      ? { subjectId: subject._id }
+      : { subjectOfferingId: idOrOfferingId };
+
+  const units = await Unit.find(unitQuery).sort({ displayOrder: 1, unitNumber: 1 }).lean();
   const result = [];
 
   for (const unit of units) {
@@ -427,7 +522,12 @@ export async function getUnitTree(subjectOfferingId) {
     result.push(unitTree);
   }
 
-  return result;
+  return { tree: result, subject, subjectOffering: offering };
+}
+
+export async function getUnitTree(subjectOfferingId) {
+  const { tree } = await getUnitTreeWithMeta(subjectOfferingId);
+  return tree;
 }
 
 // Students may only read content that is publicly available (published). Drafts,
@@ -530,9 +630,304 @@ export async function resolveCataloguePath(
   return chain;
 }
 
-export async function checkSubjectScope(subjectId, actorId) {
+export async function checkSubjectScope(subjectId, actorId, actorRole) {
+  if (actorRole === 'super_admin') return true;
   const { checkScope } = await import('../auth/service.js');
-  return checkScope(actorId, subjectId);
+  if (await checkScope(actorId, subjectId)) return true;
+  if (!actorId || !subjectId || actorRole !== 'operator') return false;
+
+  const { User } = await import('../auth/models.js');
+  const user = await User.findById(actorId).select('role departmentId status').lean();
+  if (!user || user.role !== 'operator' || user.status === 'suspended' || !user.departmentId) {
+    return false;
+  }
+
+  const [dept, subj] = await Promise.all([
+    Discipline.findById(user.departmentId).select('_id code').lean(),
+    Subject.findById(subjectId).select('disciplineId disciplineScopes assignedAdminId').lean(),
+  ]);
+  if (!dept || !subj) return false;
+  if (subj.assignedAdminId && String(subj.assignedAdminId) === String(actorId)) return true;
+  if (subj.disciplineId && String(subj.disciplineId) === String(dept._id)) return true;
+  if (Array.isArray(subj.disciplineScopes) && dept.code && subj.disciplineScopes.includes(dept.code.toUpperCase())) {
+    return true;
+  }
+  return false;
+}
+
+export async function getAcademicHierarchy({
+  institutionId,
+  programmeId,
+  disciplineId,
+  academicYearId,
+  semesterNumber,
+  includeDrafts = false,
+} = {}) {
+  const statusFilter = includeDrafts ? {} : { status: 'published' };
+  const instQuery = { ...statusFilter, ...(institutionId ? { _id: institutionId } : {}) };
+  const progQuery = { ...statusFilter, ...(institutionId ? { institutionId } : {}), ...(programmeId ? { _id: programmeId } : {}) };
+  const deptQuery = { ...statusFilter, ...(institutionId ? { institutionId } : {}), ...(disciplineId ? { _id: disciplineId } : {}) };
+  const yearQuery = { ...statusFilter, ...(institutionId ? { institutionId } : {}), ...(academicYearId ? { _id: academicYearId } : {}) };
+  const semQuery = {
+    ...statusFilter,
+    ...(institutionId ? { institutionId } : {}),
+    ...(academicYearId ? { academicYearId } : {}),
+    ...(semesterNumber ? { semesterNumber: Number(semesterNumber) } : {}),
+  };
+  const subjQuery = {
+    ...statusFilter,
+    ...(institutionId ? { institutionId } : {}),
+    ...(disciplineId ? { disciplineId } : {}),
+    ...(semesterNumber ? { semesterNumber: Number(semesterNumber) } : {}),
+  };
+
+  const [institutions, programmes, departments, academicYears, semesters, curriculumVersions, subjects, offerings] =
+    await Promise.all([
+      Institution.find(instQuery).sort({ name: 1 }).lean(),
+      Programme.find(progQuery).sort({ name: 1 }).lean(),
+      Discipline.find(deptQuery).sort({ code: 1 }).lean(),
+      AcademicYear.find(yearQuery).sort({ yearNumber: 1 }).lean(),
+      Semester.find(semQuery).sort({ semesterNumber: 1 }).lean(),
+      CurriculumVersion.find(statusFilter).sort({ createdAt: -1 }).lean(),
+      Subject.find(subjQuery).sort({ subjectCode: 1 }).lean(),
+      SubjectOffering.find(includeDrafts ? {} : { applicabilityStatus: 'verified' }).lean(),
+    ]);
+
+  const offeringBySubject = new Map();
+  for (const off of offerings) {
+    const key = String(off.subjectId);
+    if (!offeringBySubject.has(key)) offeringBySubject.set(key, []);
+    offeringBySubject.get(key).push(off);
+  }
+
+  const enrichedSubjects = subjects.map((s) => ({
+    ...s,
+    offerings: offeringBySubject.get(String(s._id)) || [],
+  }));
+
+  return {
+    universities: institutions,
+    programs: programmes,
+    departments,
+    academicYears,
+    semesters,
+    curriculumVersions,
+    subjects: enrichedSubjects,
+  };
+}
+
+export async function getGlobalOverviewStats() {
+  const { User } = await import('../auth/models.js');
+  const [
+    totalStudents,
+    activeStudents,
+    totalAdmins,
+    totalUniversities,
+    totalDepartments,
+    totalAcademicYears,
+    totalSemesters,
+    totalSubjects,
+    totalUnits,
+    totalChapters,
+    totalTopics,
+    publishedTheory,
+    draftTheory,
+    pendingReviews,
+    rejectedTheory,
+    totalPyqs,
+    publishedPyqs,
+    departments,
+  ] = await Promise.all([
+    User.countDocuments({ role: 'student' }),
+    User.countDocuments({ role: 'student', status: 'active' }),
+    User.countDocuments({ role: 'operator' }),
+    Institution.countDocuments({ status: { $ne: 'archived' } }),
+    Discipline.countDocuments({ status: { $ne: 'archived' } }),
+    AcademicYear.countDocuments({ status: { $ne: 'archived' } }),
+    Semester.countDocuments({ status: { $ne: 'archived' } }),
+    Subject.countDocuments({ status: { $ne: 'archived' } }),
+    Unit.countDocuments({ status: { $ne: 'archived' } }),
+    Chapter.countDocuments({ status: { $ne: 'archived' } }),
+    Topic.countDocuments({ status: { $ne: 'archived' } }),
+    TheoryContent.countDocuments({ status: 'published' }),
+    TheoryContent.countDocuments({ status: 'draft' }),
+    TheoryContent.countDocuments({ status: 'in_review' }),
+    TheoryContent.countDocuments({ status: 'changes_requested' }),
+    PYQ.countDocuments({ status: { $ne: 'archived' } }),
+    PYQ.countDocuments({ status: 'published' }),
+    Discipline.find({ status: { $ne: 'archived' } }).sort({ code: 1 }).lean(),
+  ]);
+
+  const departmentBreakdown = await Promise.all(
+    departments.map(async (dept) => {
+      const deptSubjects = await Subject.find({
+        status: { $ne: 'archived' },
+        $or: [{ disciplineId: dept._id }, { disciplineScopes: dept.code }],
+      })
+        .select('_id')
+        .lean();
+      const subjIds = deptSubjects.map((s) => s._id);
+      const deptTopics = subjIds.length
+        ? await Topic.find({ subjectId: { $in: subjIds }, status: { $ne: 'archived' } })
+            .select('_id')
+            .lean()
+        : [];
+      const topicIds = deptTopics.map((t) => t._id);
+
+      const [adminCount, unitCount, publishedTheoryCount, pendingReviewCount, pyqCount] =
+        await Promise.all([
+          User.countDocuments({ role: 'operator', departmentId: dept._id }),
+          subjIds.length ? Unit.countDocuments({ subjectId: { $in: subjIds }, status: { $ne: 'archived' } }) : 0,
+          topicIds.length ? TheoryContent.countDocuments({ topicId: { $in: topicIds }, status: 'published' }) : 0,
+          topicIds.length ? TheoryContent.countDocuments({ topicId: { $in: topicIds }, status: 'in_review' }) : 0,
+          PYQ.countDocuments({
+            status: { $ne: 'archived' },
+            $or: [{ departmentId: dept._id }, ...(subjIds.length ? [{ subjectId: { $in: subjIds } }] : [])],
+          }),
+        ]);
+
+      return {
+        _id: dept._id,
+        name: dept.name,
+        code: dept.code,
+        status: dept.status,
+        admins: adminCount,
+        subjects: subjIds.length,
+        units: unitCount,
+        topics: topicIds.length,
+        publishedTheory: publishedTheoryCount,
+        pendingReviews: pendingReviewCount,
+        pyqs: pyqCount,
+      };
+    })
+  );
+
+  const topicsWithPublishedTheory = await TheoryContent.distinct('topicId', { status: 'published' });
+  const incompleteTopics = Math.max(0, totalTopics - topicsWithPublishedTheory.length);
+
+  return {
+    students: { total: totalStudents, active: activeStudents },
+    admins: totalAdmins,
+    structure: {
+      universities: totalUniversities,
+      departments: totalDepartments,
+      academicYears: totalAcademicYears,
+      semesters: totalSemesters,
+      subjects: totalSubjects,
+      units: totalUnits,
+      chapters: totalChapters,
+      topics: totalTopics,
+    },
+    content: {
+      publishedTheory,
+      draftTheory,
+      pendingReviews,
+      rejectedTheory,
+      incompleteTopics,
+      totalPyqs,
+      publishedPyqs,
+    },
+    departments: departmentBreakdown,
+  };
+}
+
+export async function getDepartmentDashboardStats(actorId, actorRole, requestedDepartmentId) {
+  const { User, AdminAssignment } = await import('../auth/models.js');
+  const actor = await User.findById(actorId).select('role departmentId email fullName status').lean();
+  if (!actor) {
+    const err = new Error('Account not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  let deptId = requestedDepartmentId || actor.departmentId || null;
+
+  // Enforce strict department isolation for operators
+  if (actorRole !== 'super_admin') {
+    if (requestedDepartmentId && actor.departmentId && String(requestedDepartmentId) !== String(actor.departmentId)) {
+      const err = new Error('You cannot view another department dashboard');
+      err.statusCode = 403;
+      err.code = 'DEPARTMENT_FORBIDDEN';
+      throw err;
+    }
+    deptId = actor.departmentId || null;
+  }
+
+  const department = deptId ? await Discipline.findById(deptId).lean() : null;
+  const directAssignments = actorRole === 'super_admin'
+    ? []
+    : await AdminAssignment.find({ operatorId: actorId, status: 'active' }).select('subjectId').lean();
+  const assignedSubjIds = directAssignments.map((a) => a.subjectId);
+
+  let subjectFilter = { status: { $ne: 'archived' } };
+  if (department) {
+    subjectFilter = {
+      status: { $ne: 'archived' },
+      $or: [
+        { disciplineId: department._id },
+        { disciplineScopes: department.code },
+        ...(assignedSubjIds.length ? [{ _id: { $in: assignedSubjIds } }] : []),
+      ],
+    };
+  } else if (actorRole !== 'super_admin') {
+    subjectFilter = {
+      status: { $ne: 'archived' },
+      _id: { $in: assignedSubjIds },
+    };
+  }
+
+  const subjects = await Subject.find(subjectFilter).sort({ subjectCode: 1 }).lean();
+  const subjIds = subjects.map((s) => s._id);
+
+  const [unitsCount, chaptersCount, topics] = await Promise.all([
+    subjIds.length ? Unit.countDocuments({ subjectId: { $in: subjIds }, status: { $ne: 'archived' } }) : 0,
+    subjIds.length ? Chapter.countDocuments({ subjectId: { $in: subjIds }, status: { $ne: 'archived' } }) : 0,
+    subjIds.length ? Topic.find({ subjectId: { $in: subjIds }, status: { $ne: 'archived' } }).select('_id status').lean() : [],
+  ]);
+
+  const topicIds = topics.map((t) => t._id);
+  const [publishedTheory, draftTheory, inReviewTheory, rejectedTheory, totalPyqs, publishedPyqs] =
+    await Promise.all([
+      topicIds.length ? TheoryContent.countDocuments({ topicId: { $in: topicIds }, status: 'published' }) : 0,
+      topicIds.length ? TheoryContent.countDocuments({ topicId: { $in: topicIds }, status: 'draft' }) : 0,
+      topicIds.length ? TheoryContent.countDocuments({ topicId: { $in: topicIds }, status: 'in_review' }) : 0,
+      topicIds.length ? TheoryContent.countDocuments({ topicId: { $in: topicIds }, status: 'changes_requested' }) : 0,
+      subjIds.length || department
+        ? PYQ.countDocuments({
+            status: { $ne: 'archived' },
+            $or: [
+              ...(department ? [{ departmentId: department._id }] : []),
+              ...(subjIds.length ? [{ subjectId: { $in: subjIds } }] : []),
+            ],
+          })
+        : 0,
+      subjIds.length || department
+        ? PYQ.countDocuments({
+            status: 'published',
+            $or: [
+              ...(department ? [{ departmentId: department._id }] : []),
+              ...(subjIds.length ? [{ subjectId: { $in: subjIds } }] : []),
+            ],
+          })
+        : 0,
+    ]);
+
+  return {
+    department,
+    metrics: {
+      subjects: subjects.length,
+      units: unitsCount,
+      chapters: chaptersCount,
+      topics: topics.length,
+      publishedContent: publishedTheory,
+      drafts: draftTheory,
+      pendingApproval: inReviewTheory,
+      rejectedContent: rejectedTheory,
+      totalPyqs,
+      publishedPyqs,
+    },
+    subjects,
+  };
 }
 
 export async function getApplicableSubjectOfferings(userId) {
@@ -807,14 +1202,14 @@ async function findPublishedByVersion(topicId, version) {
   return TheoryContent.findOne({ topicId, version, status: 'published' }).lean();
 }
 
-async function checkSubjectScopeForTopic(topicId, actorId) {
+async function checkSubjectScopeForTopic(topicId, actorId, actorRole = 'operator') {
   const topic = await Topic.findById(topicId).lean();
   if (!topic) {
     const err = new Error('Topic not found');
     err.statusCode = 404;
     throw err;
   }
-  const hasScope = await checkSubjectScope(topic.subjectId, actorId);
+  const hasScope = await checkSubjectScope(topic.subjectId, actorId, actorRole);
   if (!hasScope) {
     const err = new Error('You are not assigned to this subject');
     err.statusCode = 403;
@@ -1074,8 +1469,8 @@ export async function archiveVersion(topicId, versionId, actorId, actorRole, com
   );
 }
 
-export async function publishTheoryContent(topicId, version, actorId) {
-  return publishVersion(topicId, version, actorId, 'super_admin', undefined);
+export async function publishTheoryContent(topicId, version, actorId, actorRole = 'operator') {
+  return publishVersion(topicId, version, actorId, actorRole, undefined);
 }
 
 export async function getReviewQueue(actorId, actorRole, subjectId) {
@@ -1131,8 +1526,8 @@ export async function createDraftFromVersion(topicId, version, actorId) {
 
 /* ========== PYQ service ========== */
 
-async function checkSubjectScopeForPYQ(subjectId, actorId) {
-  const hasScope = await checkSubjectScope(subjectId, actorId);
+async function checkSubjectScopeForPYQ(subjectId, actorId, actorRole = 'operator') {
+  const hasScope = await checkSubjectScope(subjectId, actorId, actorRole);
   if (!hasScope) {
     const err = new Error('You are not assigned to this subject');
     err.statusCode = 403;
@@ -1155,7 +1550,7 @@ export async function createPyq(data, actorId, actorRole) {
       err.statusCode = 400;
       throw err;
     }
-    await checkSubjectScopeForPYQ(data.subjectId, actorId);
+    await checkSubjectScopeForPYQ(data.subjectId, actorId, actorRole);
   }
 
   // Verified PYQs require year and session
@@ -1195,11 +1590,98 @@ export async function getPyq(id, actorId, actorRole) {
   return doc;
 }
 
-export async function listPyqs({ page = 1, limit = 20, status, verificationState, subjectId, actorId, actorRole } = {}) {
+async function attachMappingDetails(pyqs = []) {
+  if (!pyqs.length) return pyqs;
+  const pyqIds = pyqs.map((p) => p._id);
+  const mappings = await PYQTopicMapping.find({
+    pyqId: { $in: pyqIds },
+    status: { $ne: 'archived' },
+  }).lean();
+  if (!mappings.length) {
+    return pyqs.map((p) => ({ ...p, mappingDetails: [], totalWeightageMarks: 0 }));
+  }
+
+  const topicIds = [...new Set(mappings.map((m) => String(m.topicId)))];
+  const topics = await Topic.find({ _id: { $in: topicIds } }).lean();
+  const topicById = new Map(topics.map((t) => [String(t._id), t]));
+
+  const unitIds = [...new Set(topics.map((t) => t.unitId).filter(Boolean).map(String))];
+  const chapterIds = [...new Set(topics.map((t) => t.chapterId).filter(Boolean).map(String))];
+
+  const [units, chapters, theoryDocs] = await Promise.all([
+    unitIds.length ? Unit.find({ _id: { $in: unitIds } }).lean() : Promise.resolve([]),
+    chapterIds.length ? Chapter.find({ _id: { $in: chapterIds } }).lean() : Promise.resolve([]),
+    topicIds.length ? TheoryContent.find({ topicId: { $in: topicIds } }).select('topicId status version').lean() : Promise.resolve([]),
+  ]);
+
+  const unitById = new Map(units.map((u) => [String(u._id), u]));
+  const chapterById = new Map(chapters.map((c) => [String(c._id), c]));
+  const theoryStatusByTopic = new Map();
+  for (const doc of theoryDocs) {
+    const key = String(doc.topicId);
+    const prev = theoryStatusByTopic.get(key);
+    const rank = { published: 4, approved: 3, in_review: 2, changes_requested: 2, draft: 1, archived: 0 };
+    if (!prev || (rank[doc.status] || 0) > (rank[prev] || 0)) {
+      theoryStatusByTopic.set(key, doc.status);
+    }
+  }
+
+  const byPyq = new Map();
+  for (const m of mappings) {
+    const key = String(m.pyqId);
+    const topic = topicById.get(String(m.topicId));
+    const unit = topic?.unitId ? unitById.get(String(topic.unitId)) : m.unitId ? unitById.get(String(m.unitId)) : null;
+    const chapter = topic?.chapterId ? chapterById.get(String(topic.chapterId)) : m.chapterId ? chapterById.get(String(m.chapterId)) : null;
+    const list = byPyq.get(key) || [];
+    list.push({
+      _id: m._id,
+      topicId: m.topicId,
+      topicTitle: topic?.title || 'Deleted topic',
+      topicSlug: topic?.slug || null,
+      unitId: unit?._id || m.unitId || null,
+      unitNumber: unit?.unitNumber ?? null,
+      unitTitle: unit?.title || null,
+      chapterId: chapter?._id || m.chapterId || null,
+      chapterTitle: chapter?.title || null,
+      weightageMarks: m.weightageMarks ?? null,
+      isPrimary: Boolean(m.isPrimary),
+      relevance: m.relevance || 'core',
+      mappingNote: m.mappingNote || null,
+      status: m.status,
+      theoryStatus: theoryStatusByTopic.get(String(m.topicId)) || 'missing',
+    });
+    byPyq.set(key, list);
+  }
+
+  return pyqs.map((p) => {
+    const details = (byPyq.get(String(p._id)) || []).sort((a, b) => {
+      if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+      return (a.unitNumber || 999) - (b.unitNumber || 999);
+    });
+    const totalWeightageMarks = details.reduce((sum, d) => sum + (Number(d.weightageMarks) || 0), 0);
+    return {
+      ...p,
+      mappingDetails: details,
+      totalWeightageMarks,
+    };
+  });
+}
+
+export async function listPyqs({
+  page = 1,
+  limit = 20,
+  status,
+  verificationState,
+  subjectId,
+  includeMappings = false,
+  actorId,
+  actorRole,
+} = {}) {
   const query = {};
 
   if (status) query.status = status;
   if (verificationState) query.verificationState = verificationState;
+  if (subjectId) query.subjectId = subjectId;
 
   // Students only see verified + published PYQs
   if (actorRole === 'student') {
@@ -1207,17 +1689,18 @@ export async function listPyqs({ page = 1, limit = 20, status, verificationState
     query.status = 'published';
   }
 
-  // Operators see only PYQs for their assigned subjects (via topicMappings)
+  // Operators see PYQs for their assigned department/subjects (direct subjectId or via topicMappings)
   if (actorRole === 'operator') {
-    const { checkScope } = await import('../auth/service.js');
-    // Get all topics the operator has scope on
-    // We filter PYQs by checking if any of their topicMappings are in scope
-    const allPyqs = await PYQ.find(query).lean();
+    const allPyqs = await PYQ.find(query).sort({ createdAt: -1 }).lean();
     const filtered = [];
     for (const pyq of allPyqs) {
+      if (pyq.subjectId && (await checkSubjectScope(pyq.subjectId, actorId, actorRole))) {
+        filtered.push(pyq);
+        continue;
+      }
       for (const topicId of pyq.topicMappings || []) {
         const topic = await Topic.findById(topicId).lean();
-        if (topic && (await checkScope(actorId, topic.subjectId))) {
+        if (topic && (await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
           filtered.push(pyq);
           break;
         }
@@ -1225,8 +1708,9 @@ export async function listPyqs({ page = 1, limit = 20, status, verificationState
     }
     const skip = (page - 1) * limit;
     const paginated = filtered.slice(skip, skip + limit);
+    const items = includeMappings ? await attachMappingDetails(paginated) : paginated;
     return {
-      items: paginated,
+      items,
       total: filtered.length,
       page,
       limit,
@@ -1235,10 +1719,11 @@ export async function listPyqs({ page = 1, limit = 20, status, verificationState
   }
 
   const skip = (page - 1) * limit;
-  const [items, total] = await Promise.all([
+  const [rawItems, total] = await Promise.all([
     PYQ.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
     PYQ.countDocuments(query),
   ]);
+  const items = includeMappings ? await attachMappingDetails(rawItems) : rawItems;
   return { items, total, page, limit, pages: Math.ceil(total / limit) };
 }
 
@@ -1254,14 +1739,17 @@ export async function updatePyq(id, data, actorId, actorRole) {
   if (actorRole === 'super_admin') {
     // full access
   } else if (actorRole === 'operator') {
-    // Operator needs scope on the PYQ's subject (via topicMappings)
-    const { checkScope } = await import('../auth/service.js');
     let hasScope = false;
-    for (const topicId of doc.topicMappings || []) {
-      const topic = await Topic.findById(topicId).lean();
-      if (topic && (await checkScope(actorId, topic.subjectId))) {
-        hasScope = true;
-        break;
+    if (doc.subjectId && (await checkSubjectScope(doc.subjectId, actorId, actorRole))) {
+      hasScope = true;
+    }
+    if (!hasScope) {
+      for (const topicId of doc.topicMappings || []) {
+        const topic = await Topic.findById(topicId).lean();
+        if (topic && (await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
+          hasScope = true;
+          break;
+        }
       }
     }
     if (!hasScope) {
@@ -1304,13 +1792,17 @@ export async function archivePyq(id, actorId, actorRole) {
   }
 
   if (actorRole === 'operator') {
-    const { checkScope } = await import('../auth/service.js');
     let hasScope = false;
-    for (const topicId of doc.topicMappings || []) {
-      const topic = await Topic.findById(topicId).lean();
-      if (topic && (await checkScope(actorId, topic.subjectId))) {
-        hasScope = true;
-        break;
+    if (doc.subjectId && (await checkSubjectScope(doc.subjectId, actorId, actorRole))) {
+      hasScope = true;
+    }
+    if (!hasScope) {
+      for (const topicId of doc.topicMappings || []) {
+        const topic = await Topic.findById(topicId).lean();
+        if (topic && (await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
+          hasScope = true;
+          break;
+        }
       }
     }
     if (!hasScope) {
@@ -1327,7 +1819,7 @@ export async function archivePyq(id, actorId, actorRole) {
   return doc.toObject();
 }
 
-export async function mapPyqToTopic(pyqId, topicId, actorId, actorRole) {
+export async function mapPyqToTopic(pyqId, topicId, actorId, actorRole, options = {}) {
   // Verify topic exists
   const topic = await Topic.findById(topicId).lean();
   if (!topic) {
@@ -1348,8 +1840,7 @@ export async function mapPyqToTopic(pyqId, topicId, actorId, actorRole) {
   if (actorRole === 'super_admin') {
     // full access
   } else if (actorRole === 'operator') {
-    const { checkScope } = await import('../auth/service.js');
-    if (!(await checkScope(actorId, topic.subjectId))) {
+    if (!(await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
       throw err;
@@ -1362,7 +1853,7 @@ export async function mapPyqToTopic(pyqId, topicId, actorId, actorRole) {
 
   // Avoid duplicate mapping
   const mappings = pyq.topicMappings || [];
-  if (mappings.includes(topicId)) {
+  if (mappings.some((id) => String(id) === String(topicId))) {
     const err = new Error('PYQ is already mapped to this topic');
     err.statusCode = 409;
     err.code = 'DUPLICATE_MAPPING';
@@ -1388,10 +1879,17 @@ export async function mapPyqToTopic(pyqId, topicId, actorId, actorRole) {
   pyq.updatedAt = new Date();
   await pyq.save();
 
-  // Create PYQTopicMapping entity
+  // Create PYQTopicMapping entity with module & weightage metadata
   const mapping = new PYQTopicMapping({
     pyqId,
     topicId,
+    subjectId: topic.subjectId || pyq.subjectId || undefined,
+    unitId: topic.unitId || undefined,
+    chapterId: topic.chapterId || undefined,
+    weightageMarks: options.weightageMarks ?? null,
+    isPrimary: Boolean(options.isPrimary),
+    relevance: options.relevance || 'core',
+    ...(options.mappingNote ? { mappingNote: options.mappingNote } : {}),
     status: 'pending',
     mappedBy: actorId,
     mappedAt: new Date(),
@@ -1421,8 +1919,7 @@ export async function unmapPyqFromTopic(pyqId, topicId, actorId, actorRole) {
   if (actorRole === 'super_admin') {
     // full access
   } else if (actorRole === 'operator') {
-    const { checkScope } = await import('../auth/service.js');
-    if (!(await checkScope(actorId, topic.subjectId))) {
+    if (!(await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
       throw err;
@@ -1460,7 +1957,7 @@ export async function getPyqsByTopic(topicId, actorId, actorRole) {
 
   // Scope check for operators
   if (actorRole === 'operator') {
-    const hasScope = await checkSubjectScope(topic.subjectId, actorId);
+    const hasScope = await checkSubjectScope(topic.subjectId, actorId, actorRole);
     if (!hasScope) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
@@ -1490,14 +1987,14 @@ export async function getPyqsByTopic(topicId, actorId, actorRole) {
 
 /* ========== PYQTopicMapping service ========== */
 
-async function checkSubjectScopeForMapping(topicId, actorId) {
+async function checkSubjectScopeForMapping(topicId, actorId, actorRole = 'operator') {
   const topic = await Topic.findById(topicId).lean();
   if (!topic) {
     const err = new Error('Topic not found');
     err.statusCode = 404;
     throw err;
   }
-  const hasScope = await checkSubjectScope(topic.subjectId, actorId);
+  const hasScope = await checkSubjectScope(topic.subjectId, actorId, actorRole);
   if (!hasScope) {
     const err = new Error('You are not assigned to this subject');
     err.statusCode = 403;
@@ -1514,7 +2011,7 @@ export async function createPyqTopicMapping(data, actorId, actorRole) {
     throw err;
   }
 
-  const { pyqId, topicId, status, reviewComment } = data;
+  const { pyqId, topicId, status, reviewComment, weightageMarks, isPrimary, relevance, mappingNote } = data;
 
   // Verify PYQ exists
   const pyq = await PYQ.findById(pyqId);
@@ -1525,7 +2022,7 @@ export async function createPyqTopicMapping(data, actorId, actorRole) {
   }
 
   // Verify topic exists and check operator scope
-  await checkSubjectScopeForMapping(topicId, actorId);
+  const topic = await checkSubjectScopeForMapping(topicId, actorId, actorRole);
 
   // Check for duplicate active pair
   const existing = await PYQTopicMapping.findOne({
@@ -1543,6 +2040,13 @@ export async function createPyqTopicMapping(data, actorId, actorRole) {
   const mapping = new PYQTopicMapping({
     pyqId,
     topicId,
+    subjectId: topic.subjectId || pyq.subjectId || undefined,
+    unitId: topic.unitId || undefined,
+    chapterId: topic.chapterId || undefined,
+    weightageMarks: weightageMarks ?? null,
+    isPrimary: Boolean(isPrimary),
+    relevance: relevance || 'core',
+    ...(mappingNote ? { mappingNote } : {}),
     status: status || 'pending',
     mappedBy: actorId,
     mappedAt: new Date(),
@@ -1551,6 +2055,13 @@ export async function createPyqTopicMapping(data, actorId, actorRole) {
     updatedBy: actorId,
   });
   await mapping.save();
+
+  if (Array.isArray(pyq.topicMappings) && !pyq.topicMappings.some((id) => String(id) === String(topicId))) {
+    pyq.topicMappings = [...pyq.topicMappings, topicId];
+    pyq.updatedBy = actorId;
+    pyq.updatedAt = new Date();
+    if (typeof pyq.save === 'function') await pyq.save();
+  }
   return mapping.toObject();
 }
 
@@ -1565,7 +2076,7 @@ export async function getPyqTopicMapping(id, actorId, actorRole) {
   // Authorization: check scope via topic
   if (actorRole === 'operator') {
     const topic = await Topic.findById(mapping.topicId).lean();
-    if (!topic || !(await checkSubjectScope(actorId, topic.subjectId))) {
+    if (!topic || !(await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
       throw err;
@@ -1592,12 +2103,11 @@ export async function listPyqTopicMappings({
 
   // Operators only see mappings for their assigned subjects
   if (actorRole === 'operator') {
-    const { checkScope } = await import('../auth/service.js');
     const allMappings = await PYQTopicMapping.find(query).lean();
     const filtered = [];
     for (const mapping of allMappings) {
       const topic = await Topic.findById(mapping.topicId).lean();
-      if (topic && (await checkScope(actorId, topic.subjectId))) {
+      if (topic && (await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
         filtered.push(mapping);
       }
     }
@@ -1637,7 +2147,7 @@ export async function updatePyqTopicMapping(id, data, actorId, actorRole) {
     // full access
   } else if (actorRole === 'operator') {
     const topic = await Topic.findById(mapping.topicId).lean();
-    if (!topic || !(await checkSubjectScope(actorId, topic.subjectId))) {
+    if (!topic || !(await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
       throw err;
@@ -1681,7 +2191,7 @@ export async function archivePyqTopicMapping(id, actorId, actorRole) {
     // full access
   } else if (actorRole === 'operator') {
     const topic = await Topic.findById(mapping.topicId).lean();
-    if (!topic || !(await checkSubjectScope(actorId, topic.subjectId))) {
+    if (!topic || !(await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
       throw err;
@@ -1712,7 +2222,7 @@ export async function deletePyqTopicMapping(id, actorId, actorRole) {
     // full access
   } else if (actorRole === 'operator') {
     const topic = await Topic.findById(mapping.topicId).lean();
-    if (!topic || !(await checkSubjectScope(actorId, topic.subjectId))) {
+    if (!topic || !(await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
       throw err;
@@ -1738,12 +2248,11 @@ export async function getMappingsForPyq(pyqId, actorId, actorRole) {
 
   const query = { _modelType: 'pyqtopicmapping', pyqId };
   if (actorRole === 'operator') {
-    const { checkScope } = await import('../auth/service.js');
     const allMappings = await PYQTopicMapping.find(query).lean();
     const filtered = [];
     for (const mapping of allMappings) {
       const topic = await Topic.findById(mapping.topicId).lean();
-      if (topic && (await checkScope(actorId, topic.subjectId))) {
+      if (topic && (await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
         filtered.push(mapping);
       }
     }
@@ -1765,7 +2274,7 @@ export async function getMappingsForTopic(topicId, actorId, actorRole) {
 
   // Scope check for operators
   if (actorRole === 'operator') {
-    if (!(await checkSubjectScope(actorId, topic.subjectId))) {
+    if (!(await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
       throw err;
@@ -1774,6 +2283,255 @@ export async function getMappingsForTopic(topicId, actorId, actorRole) {
 
   const mappings = await PYQTopicMapping.find({ _modelType: 'pyqtopicmapping', topicId }).sort({ createdAt: -1 }).lean();
   return { items: mappings, total: mappings.length };
+}
+
+export async function bulkLinkPyqMappings(pyqId, desiredMappings = [], actorId, actorRole) {
+  if (actorRole !== 'super_admin' && actorRole !== 'operator') {
+    const err = new Error('Insufficient permissions to link PYQ');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const pyq = await PYQ.findById(pyqId);
+  if (!pyq) {
+    const err = new Error('PYQ not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  if (actorRole === 'operator' && pyq.subjectId) {
+    const allowed = await checkSubjectScope(pyq.subjectId, actorId, actorRole);
+    if (!allowed) {
+      const err = new Error('You are not assigned to this subject');
+      err.statusCode = 403;
+      throw err;
+    }
+  }
+
+  const deduped = new Map();
+  for (const item of desiredMappings) {
+    deduped.set(String(item.topicId), item);
+  }
+  const desiredIds = Array.from(deduped.keys());
+
+  const resolvedTopics = [];
+  for (const topicId of desiredIds) {
+    const topic = await Topic.findById(topicId).lean();
+    if (!topic) {
+      const err = new Error(`Topic not found: ${topicId}`);
+      err.statusCode = 404;
+      throw err;
+    }
+    if (actorRole === 'operator' && !(await checkSubjectScope(topic.subjectId, actorId, actorRole))) {
+      const err = new Error('You are not assigned to one or more selected topics');
+      err.statusCode = 403;
+      throw err;
+    }
+    resolvedTopics.push(topic);
+  }
+
+  // Delete mappings removed in this bulk update
+  const existingMappings = await PYQTopicMapping.find({ pyqId });
+  for (const existing of existingMappings) {
+    if (!deduped.has(String(existing.topicId))) {
+      await PYQTopicMapping.findByIdAndDelete(existing._id);
+    }
+  }
+
+  // Upsert desired mappings with exact marks weightage and module metadata
+  for (const topic of resolvedTopics) {
+    const cfg = deduped.get(String(topic._id));
+    const existing = await PYQTopicMapping.findOne({ pyqId, topicId: topic._id });
+    if (existing) {
+      existing.subjectId = topic.subjectId || pyq.subjectId || undefined;
+      existing.unitId = topic.unitId || undefined;
+      existing.chapterId = topic.chapterId || undefined;
+      existing.weightageMarks = cfg.weightageMarks ?? null;
+      existing.isPrimary = Boolean(cfg.isPrimary);
+      existing.relevance = cfg.relevance || 'core';
+      existing.mappingNote = cfg.mappingNote || undefined;
+      if (existing.status === 'archived') existing.status = 'pending';
+      existing.updatedBy = actorId;
+      existing.updatedAt = new Date();
+      await existing.save();
+    } else {
+      const created = new PYQTopicMapping({
+        pyqId,
+        topicId: topic._id,
+        subjectId: topic.subjectId || pyq.subjectId || undefined,
+        unitId: topic.unitId || undefined,
+        chapterId: topic.chapterId || undefined,
+        weightageMarks: cfg.weightageMarks ?? null,
+        isPrimary: Boolean(cfg.isPrimary),
+        relevance: cfg.relevance || 'core',
+        ...(cfg.mappingNote ? { mappingNote: cfg.mappingNote } : {}),
+        status: 'pending',
+        mappedBy: actorId,
+        mappedAt: new Date(),
+        createdBy: actorId,
+        updatedBy: actorId,
+      });
+      await created.save();
+    }
+  }
+
+  pyq.topicMappings = resolvedTopics.map((t) => t._id);
+  pyq.updatedBy = actorId;
+  pyq.updatedAt = new Date();
+  await pyq.save();
+
+  const [enriched] = await attachMappingDetails([pyq.toObject()]);
+  return enriched;
+}
+
+export async function getSubjectPyqCoverage(subjectId, actorId, actorRole) {
+  if (actorRole !== 'super_admin' && actorRole !== 'operator') {
+    const err = new Error('Insufficient permissions to view PYQ coverage');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const subject = await Subject.findById(subjectId).lean();
+  if (!subject) {
+    const err = new Error('Subject not found');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  if (actorRole === 'operator' && !(await checkSubjectScope(subjectId, actorId, actorRole))) {
+    const err = new Error('You are not assigned to this subject');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const [units, chapters, topics, subjectPyqs] = await Promise.all([
+    Unit.find({ subjectId }).sort({ unitNumber: 1, displayOrder: 1 }).lean(),
+    Chapter.find({ subjectId }).sort({ displayOrder: 1 }).lean(),
+    Topic.find({ subjectId }).sort({ displayOrder: 1 }).lean(),
+    PYQ.find({ subjectId, status: { $ne: 'archived' } }).lean(),
+  ]);
+
+  const topicIds = topics.map((t) => t._id);
+  const pyqIds = subjectPyqs.map((p) => p._id);
+
+  const [theoryDocs, mappings] = await Promise.all([
+    topicIds.length ? TheoryContent.find({ topicId: { $in: topicIds } }).select('topicId status version').lean() : Promise.resolve([]),
+    pyqIds.length ? PYQTopicMapping.find({ pyqId: { $in: pyqIds }, status: { $ne: 'archived' } }).lean() : Promise.resolve([]),
+  ]);
+
+  const pyqById = new Map(subjectPyqs.map((p) => [String(p._id), p]));
+  const theoryStatusByTopic = new Map();
+  const rank = { published: 4, approved: 3, in_review: 2, changes_requested: 2, draft: 1, archived: 0 };
+  for (const doc of theoryDocs) {
+    const key = String(doc.topicId);
+    const prev = theoryStatusByTopic.get(key);
+    if (!prev || (rank[doc.status] || 0) > (rank[prev] || 0)) {
+      theoryStatusByTopic.set(key, doc.status);
+    }
+  }
+
+  const topicStats = new Map();
+  const mappedPyqIds = new Set();
+  for (const m of mappings) {
+    mappedPyqIds.add(String(m.pyqId));
+    const key = String(m.topicId);
+    const stat = topicStats.get(key) || { pyqIds: new Set(), weightageMarks: 0, primaryCount: 0, fallbackMarks: 0 };
+    stat.pyqIds.add(String(m.pyqId));
+    const pyq = pyqById.get(String(m.pyqId));
+    if (m.weightageMarks !== null && m.weightageMarks !== undefined) {
+      stat.weightageMarks += Number(m.weightageMarks) || 0;
+    } else if (pyq) {
+      stat.fallbackMarks += Number(pyq.marks) || 0;
+    }
+    if (m.isPrimary) stat.primaryCount += 1;
+    topicStats.set(key, stat);
+  }
+
+  const chaptersByUnit = new Map();
+  for (const ch of chapters) {
+    const key = String(ch.unitId);
+    const list = chaptersByUnit.get(key) || [];
+    list.push(ch);
+    chaptersByUnit.set(key, list);
+  }
+
+  const topicsByChapter = new Map();
+  for (const t of topics) {
+    const key = String(t.chapterId);
+    const list = topicsByChapter.get(key) || [];
+    list.push(t);
+    topicsByChapter.set(key, list);
+  }
+
+  let grandTotalMarks = 0;
+  let topicsWithPyqs = 0;
+  let topicsWithTheory = 0;
+
+  const moduleCoverage = units.map((unit) => {
+    const unitPyqIds = new Set();
+    let unitWeightage = 0;
+    const unitChapters = (chaptersByUnit.get(String(unit._id)) || []).map((ch) => {
+      const chTopics = (topicsByChapter.get(String(ch._id)) || []).map((t) => {
+        const stat = topicStats.get(String(t._id));
+        const linkedPyqCount = stat ? stat.pyqIds.size : 0;
+        const totalMarks = stat ? Math.round((stat.weightageMarks + stat.fallbackMarks) * 10) / 10 : 0;
+        const theoryStatus = theoryStatusByTopic.get(String(t._id)) || 'missing';
+        if (stat) {
+          for (const pid of stat.pyqIds) unitPyqIds.add(pid);
+          unitWeightage += totalMarks;
+        }
+        if (linkedPyqCount > 0) topicsWithPyqs += 1;
+        if (theoryStatus !== 'missing') topicsWithTheory += 1;
+        return {
+          _id: t._id,
+          title: t.title,
+          slug: t.slug,
+          status: t.status,
+          theoryStatus,
+          linkedPyqCount,
+          totalWeightageMarks: totalMarks,
+          explicitWeightageMarks: stat ? stat.weightageMarks : 0,
+          primaryCount: stat ? stat.primaryCount : 0,
+        };
+      });
+      return {
+        _id: ch._id,
+        title: ch.title,
+        topics: chTopics,
+      };
+    });
+
+    const roundedUnitMarks = Math.round(unitWeightage * 10) / 10;
+    grandTotalMarks += roundedUnitMarks;
+    return {
+      _id: unit._id,
+      unitNumber: unit.unitNumber,
+      title: unit.title,
+      status: unit.status,
+      linkedPyqCount: unitPyqIds.size,
+      totalWeightageMarks: roundedUnitMarks,
+      chapters: unitChapters,
+    };
+  });
+
+  return {
+    subject: {
+      _id: subject._id,
+      subjectCode: subject.subjectCode,
+      title: subject.title,
+      semesterNumber: subject.semesterNumber,
+    },
+    summary: {
+      totalPyqs: subjectPyqs.length,
+      mappedPyqs: mappedPyqIds.size,
+      unmappedPyqs: Math.max(0, subjectPyqs.length - mappedPyqIds.size),
+      totalTopics: topics.length,
+      topicsWithPyqs,
+      topicsWithTheory,
+      totalLinkedWeightageMarks: Math.round(grandTotalMarks * 10) / 10,
+    },
+    modules: moduleCoverage,
+  };
 }
 
 /* ========== PYQ query engine ========== */
@@ -1806,7 +2564,7 @@ export async function getPyqsByChapter(chapterId, actorId, actorRole) {
 
   // Scope check for operators
   if (actorRole === 'operator') {
-    const hasScope = await checkSubjectScope(chapter.subjectId, actorId);
+    const hasScope = await checkSubjectScope(chapter.subjectId, actorId, actorRole);
     if (!hasScope) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
@@ -1855,7 +2613,7 @@ export async function getPyqsByUnit(unitId, actorId, actorRole) {
 
   // Scope check for operators
   if (actorRole === 'operator') {
-    const hasScope = await checkSubjectScope(unit.subjectId, actorId);
+    const hasScope = await checkSubjectScope(unit.subjectId, actorId, actorRole);
     if (!hasScope) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
@@ -1906,7 +2664,7 @@ export async function getPyqsBySubject(subjectId, actorId, actorRole) {
 
   // Scope check for operators
   if (actorRole === 'operator') {
-    const hasScope = await checkSubjectScope(subjectId, actorId);
+    const hasScope = await checkSubjectScope(subjectId, actorId, actorRole);
     if (!hasScope) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
@@ -1951,8 +2709,8 @@ export async function getPyqsBySubject(subjectId, actorId, actorRole) {
 
 /* ========== FileUpload service ========== */
 
-async function checkSubjectScopeForUpload(subjectId, actorId) {
-  const hasScope = await checkSubjectScope(subjectId, actorId);
+async function checkSubjectScopeForUpload(subjectId, actorId, actorRole = 'operator') {
+  const hasScope = await checkSubjectScope(subjectId, actorId, actorRole);
   if (!hasScope) {
     const err = new Error('You are not assigned to this subject');
     err.statusCode = 403;
@@ -2041,7 +2799,7 @@ export async function completeUpload(id, checksum, actorId, actorRole) {
   } else if (actorRole === 'operator') {
     const scopeSubjectId = doc.subjectId || (doc.topicId ? await getSubjectIdForTopic(doc.topicId) : null) || (doc.chapterId ? await getSubjectIdForChapter(doc.chapterId) : null);
     if (scopeSubjectId) {
-      const hasScope = await checkSubjectScope(scopeSubjectId, actorId);
+      const hasScope = await checkSubjectScope(scopeSubjectId, actorId, actorRole);
       if (!hasScope) {
         const err = new Error('You are not assigned to this subject');
         err.statusCode = 403;
@@ -2082,7 +2840,7 @@ export async function getUpload(id, actorId, actorRole) {
   if (actorRole === 'operator') {
     const scopeSubjectId = doc.subjectId || (doc.topicId ? await getSubjectIdForTopic(doc.topicId) : null) || (doc.chapterId ? await getSubjectIdForChapter(doc.chapterId) : null);
     if (scopeSubjectId) {
-      const hasScope = await checkSubjectScope(scopeSubjectId, actorId);
+      const hasScope = await checkSubjectScope(scopeSubjectId, actorId, actorRole);
       if (!hasScope) {
         const err = new Error('You are not assigned to this subject');
         err.statusCode = 403;
@@ -2110,7 +2868,7 @@ export async function getUploadDownloadUrl(id, actorId, actorRole, baseUrl) {
   if (actorRole === 'operator') {
     const scopeSubjectId = doc.subjectId || (doc.topicId ? await getSubjectIdForTopic(doc.topicId) : null) || (doc.chapterId ? await getSubjectIdForChapter(doc.chapterId) : null);
     if (scopeSubjectId) {
-      const hasScope = await checkSubjectScope(scopeSubjectId, actorId);
+      const hasScope = await checkSubjectScope(scopeSubjectId, actorId, actorRole);
       if (!hasScope) {
         const err = new Error('You are not assigned to this subject');
         err.statusCode = 403;
@@ -2190,7 +2948,7 @@ export async function archiveUpload(id, actorId, actorRole) {
   } else if (actorRole === 'operator') {
     const scopeSubjectId = doc.subjectId || (doc.topicId ? await getSubjectIdForTopic(doc.topicId) : null) || (doc.chapterId ? await getSubjectIdForChapter(doc.chapterId) : null);
     if (scopeSubjectId) {
-      const hasScope = await checkSubjectScope(scopeSubjectId, actorId);
+      const hasScope = await checkSubjectScope(scopeSubjectId, actorId, actorRole);
       if (!hasScope) {
         const err = new Error('You are not assigned to this subject');
         err.statusCode = 403;
@@ -2224,7 +2982,7 @@ export async function deleteUpload(id, actorId, actorRole) {
   } else if (actorRole === 'operator') {
     const scopeSubjectId = doc.subjectId || (doc.topicId ? await getSubjectIdForTopic(doc.topicId) : null) || (doc.chapterId ? await getSubjectIdForChapter(doc.chapterId) : null);
     if (scopeSubjectId) {
-      const hasScope = await checkSubjectScope(scopeSubjectId, actorId);
+      const hasScope = await checkSubjectScope(scopeSubjectId, actorId, actorRole);
       if (!hasScope) {
         const err = new Error('You are not assigned to this subject');
         err.statusCode = 403;
@@ -2408,7 +3166,7 @@ export async function getContentReport(id, actorId, actorRole) {
   } else if (actorRole !== 'super_admin') {
     // Operators can only view reports for their assigned subjects
     const entity = await findReportEntity(report.entityType, report.entityId);
-    if (!entity || !(await checkSubjectScope(entity.subjectId, actorId))) {
+    if (!entity || !(await checkSubjectScope(entity.subjectId, actorId, actorRole))) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
       throw err;
@@ -2484,7 +3242,7 @@ export async function reviewContentReport(id, actorId, actorRole, data) {
 
   if (actorRole === 'operator') {
     const entity = await findReportEntity(report.entityType, report.entityId);
-    if (!entity || !(await checkSubjectScope(actorId, entity.subjectId))) {
+    if (!entity || !(await checkSubjectScope(entity.subjectId, actorId, actorRole))) {
       const err = new Error('You are not assigned to this subject');
       err.statusCode = 403;
       throw err;

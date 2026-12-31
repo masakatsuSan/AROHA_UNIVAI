@@ -1,7 +1,9 @@
 import mongoose from 'mongoose';
 
 // Fail fast when MongoDB is offline instead of buffering/hanging requests
-mongoose.set('bufferCommands', false);
+if (typeof mongoose.set === 'function') {
+  mongoose.set('bufferCommands', false);
+}
 
 let isConnected = false;
 

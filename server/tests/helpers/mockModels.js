@@ -1,5 +1,3 @@
-import { vi } from 'vitest';
-
 export function makeMockHelpers() {
   function mockSave() {
     if (!this._id) this._id = `obj-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -38,7 +36,7 @@ export function makeMockHelpers() {
   makeModel.prototype.comparePassword = async function (candidate) {
     if (typeof this.passwordHash !== 'string') return false;
     if (this.passwordHash.startsWith('$2')) {
-      const bcrypt = (await import('bcrypt')).default;
+      const bcrypt = (await import('bcryptjs')).default;
       return bcrypt.compare(candidate, this.passwordHash);
     }
     return this.passwordHash === candidate;

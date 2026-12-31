@@ -15,17 +15,6 @@ function mockSave() {
   return Promise.resolve(this);
 }
 
-function chainable(initialResult, store = userStore) {
-  let result = initialResult;
-  const thenable = {
-    sort: () => thenable,
-    skip: () => thenable,
-    limit: () => thenable,
-    lean: () => Promise.resolve(result),
-  };
-  return thenable;
-}
-
 function makeModel(data, store) {
   if (data) Object.assign(this, data);
   if (!this._id) this._id = `obj-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -39,7 +28,7 @@ makeModel.prototype.toObject = function () { return { ...this }; };
 makeModel.prototype.comparePassword = async function (candidate) {
   if (typeof this.passwordHash !== 'string') return false;
   if (this.passwordHash.startsWith('$2')) {
-    const bcrypt = (await import('bcrypt')).default;
+    const bcrypt = (await import('bcryptjs')).default;
     return bcrypt.compare(candidate, this.passwordHash);
   }
   return this.passwordHash === candidate;

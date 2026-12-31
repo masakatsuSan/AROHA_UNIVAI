@@ -1,20 +1,85 @@
 const API_BASE = '/api/v1';
 
-async function request(path, options = {}) {
+let inMemoryAccessToken = null;
+let refreshPromise = null;
+
+export function setAccessToken(token) {
+  inMemoryAccessToken = token || null;
+}
+
+export function getAccessToken() {
+  return inMemoryAccessToken;
+}
+
+async function tryRefreshToken() {
+  if (!refreshPromise) {
+    refreshPromise = fetch(`${API_BASE}/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+    })
+      .then(async (res) => {
+        if (!res.ok) {
+          setAccessToken(null);
+          return null;
+        }
+        const data = await res.json();
+        const nextToken = data?.data?.accessToken || null;
+        setAccessToken(nextToken);
+        return nextToken;
+      })
+      .catch(() => {
+        setAccessToken(null);
+        return null;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+  return refreshPromise;
+}
+
+async function request(path, options = {}, retried = false) {
+  const { headers: customHeaders, ...restOptions } = options;
+  const headers = {
+    'Content-Type': 'application/json',
+    ...customHeaders,
+  };
+  if (inMemoryAccessToken && !headers.Authorization) {
+    headers.Authorization = `Bearer ${inMemoryAccessToken}`;
+  }
+
   const res = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...options.headers,
-    },
     credentials: 'include',
-    ...options,
+    ...restOptions,
+    headers,
   });
-  const data = await res.json();
+
+  if (
+    res.status === 401 &&
+    !retried &&
+    !path.startsWith('/auth/login') &&
+    !path.startsWith('/auth/register') &&
+    !path.startsWith('/auth/refresh')
+  ) {
+    const newToken = await tryRefreshToken();
+    if (newToken) {
+      return request(path, options, true);
+    }
+  }
+
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('application/json') ? await res.json() : {};
   if (!res.ok) {
-    const err = new Error(data.error?.message || 'Request failed');
+    const details = Array.isArray(data.error?.details) ? data.error.details : [];
+    const detailText = details
+      .map((d) => (d.field ? `${d.field}: ${d.message}` : d.message))
+      .filter(Boolean)
+      .join(' · ');
+    const baseMessage = data.error?.message || 'Request failed';
+    const err = new Error(detailText ? `${baseMessage} — ${detailText}` : baseMessage);
     err.status = res.status;
     err.code = data.error?.code;
-    err.details = data.error?.details;
+    err.details = details;
     throw err;
   }
   return data;
@@ -94,7 +159,9 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ ordering }) }
     ),
 
-  // Unit tree
+  // Unit tree & offering helper
+  ensureSubjectOffering: (subjectId) =>
+    request(`/catalogue/subjects/${subjectId}/offering`, { method: 'POST' }),
   getUnitTree: (subjectOfferingId) =>
     request(`/catalogue/units/tree/${subjectOfferingId}`),
 
@@ -156,13 +223,20 @@ export const api = {
   // Assignments
   verifyEmail: (token) =>
     request('/auth/verify-email', { method: 'POST', body: JSON.stringify({ token }) }),
-  listAssignments: () => request('/auth/assignments'),
+  listAssignments: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/auth/assignments${qs ? `?${qs}` : ''}`);
+  },
   createAssignment: (body) =>
     request('/auth/assignments', { method: 'POST', body: JSON.stringify(body) }),
-  revokeAssignment: (subjectId) =>
-    request(`/auth/assignments/${subjectId}`, { method: 'DELETE' }),
+  revokeAssignment: (operatorId, subjectId) =>
+    request(`/auth/assignments/${operatorId}/${subjectId}`, { method: 'DELETE' }),
   listAssignmentsForSubject: (subjectId) =>
     request(`/auth/assignments/subject/${subjectId}`),
+  listUsers: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/auth/users${qs ? `?${qs}` : ''}`);
+  },
 
   // Operators
   suspendOperator: (operatorId) =>
@@ -196,6 +270,51 @@ export const api = {
     request('/auth/profile', {
       method: 'PATCH',
       body: JSON.stringify(body),
+    }),
+
+  // Account profile, handles, curated avatars, and community waitlist
+  getMyAccountProfile: () => request('/auth/me/profile'),
+  updateMyAccountProfile: (body) =>
+    request('/auth/me/profile', {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  checkHandleAvailability: (nickname) => {
+    const qs = new URLSearchParams({ nickname: nickname || '' }).toString();
+    return request(`/auth/handles/check?${qs}`);
+  },
+  getPublicProfile: (nickname) =>
+    request(`/auth/public-profile/${encodeURIComponent(nickname)}`),
+  listAvatars: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/auth/avatars${qs ? `?${qs}` : ''}`);
+  },
+  createAvatar: (body) =>
+    request('/auth/avatars', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateAvatar: (avatarId, body) =>
+    request(`/auth/avatars/${avatarId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+  deleteAvatar: (avatarId) =>
+    request(`/auth/avatars/${avatarId}`, { method: 'DELETE' }),
+  getMyWaitlist: () => request('/auth/community/waitlist/me'),
+  joinCommunityWaitlist: (body) =>
+    request('/auth/community/waitlist', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  listCommunityWaitlist: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/auth/community/waitlist${qs ? `?${qs}` : ''}`);
+  },
+  updateWaitlistStatus: (entryId, status) =>
+    request(`/auth/community/waitlist/${entryId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
     }),
 
   // Applicable subject offerings (student-facing)
@@ -258,6 +377,120 @@ export const api = {
     return request(`/catalogue/search?${qs}`);
   },
 
+  // Catalogue lookup lists (onboarding & admin)
+  listInstitutions: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/catalogue/Institution?${qs}`);
+  },
+  createInstitution: (body) =>
+    request('/catalogue/Institution', { method: 'POST', body: JSON.stringify(body) }),
+  updateInstitution: (id, body) =>
+    request(`/catalogue/Institution/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  listColleges: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/catalogue/College?${qs}`);
+  },
+  listProgrammes: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/catalogue/Programme?${qs}`);
+  },
+  createProgramme: (body) =>
+    request('/catalogue/Programme', { method: 'POST', body: JSON.stringify(body) }),
+  updateProgramme: (id, body) =>
+    request(`/catalogue/Programme/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  listDisciplines: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/catalogue/Discipline?${qs}`);
+  },
+  createDiscipline: (body) =>
+    request('/catalogue/Discipline', { method: 'POST', body: JSON.stringify(body) }),
+  updateDiscipline: (id, body) =>
+    request(`/catalogue/Discipline/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  listAcademicYears: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/catalogue/AcademicYear?${qs}`);
+  },
+  createAcademicYear: (body) =>
+    request('/catalogue/AcademicYear', { method: 'POST', body: JSON.stringify(body) }),
+  updateAcademicYear: (id, body) =>
+    request(`/catalogue/AcademicYear/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  listSemesters: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/catalogue/Semester?${qs}`);
+  },
+  createSemester: (body) =>
+    request('/catalogue/Semester', { method: 'POST', body: JSON.stringify(body) }),
+  updateSemester: (id, body) =>
+    request(`/catalogue/Semester/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  listAcademicBatches: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/catalogue/AcademicBatch?${qs}`);
+  },
+  listCurriculumVersions: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/catalogue/CurriculumVersion?${qs}`);
+  },
+  createCurriculumVersion: (body) =>
+    request('/catalogue/CurriculumVersion', { method: 'POST', body: JSON.stringify(body) }),
+  updateCurriculumVersion: (id, body) =>
+    request(`/catalogue/CurriculumVersion/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+
+  // Dynamic academic hierarchy & dashboards
+  getAcademicHierarchy: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/catalogue/hierarchy${qs ? `?${qs}` : ''}`);
+  },
+  getGlobalOverview: () => request('/catalogue/admin/overview'),
+  getDepartmentDashboard: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/catalogue/admin/department-dashboard${qs ? `?${qs}` : ''}`);
+  },
+  getBulkImportMeta: () => request('/catalogue/admin/import/meta'),
+  bulkImport: (payload) =>
+    request('/catalogue/admin/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  // Department admin management (Super Admin)
+  listAdmins: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/auth/admins${qs ? `?${qs}` : ''}`);
+  },
+  createAdmin: (body) =>
+    request('/auth/admins', { method: 'POST', body: JSON.stringify(body) }),
+  updateAdmin: (id, body) =>
+    request(`/auth/admins/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  resetAdminPassword: (id, newPassword) =>
+    request(`/auth/admins/${id}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ newPassword }),
+    }),
+
+  // PYQs CRUD & mapping
+  listPyqs: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/catalogue/pyqs${qs ? `?${qs}` : ''}`);
+  },
+  createPyq: (body) =>
+    request('/catalogue/pyqs', { method: 'POST', body: JSON.stringify(body) }),
+  updatePyq: (id, body) =>
+    request(`/catalogue/pyqs/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  mapPyqToTopic: (pyqId, topicId, body) =>
+    request(`/catalogue/pyqs/${pyqId}/topics/${topicId}`, {
+      method: 'POST',
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    }),
+  unmapPyqFromTopic: (pyqId, topicId) =>
+    request(`/catalogue/pyqs/${pyqId}/topics/${topicId}`, { method: 'DELETE' }),
+  bulkLinkPyqMappings: (pyqId, mappings) =>
+    request(`/catalogue/pyqs/${pyqId}/mappings/bulk`, {
+      method: 'POST',
+      body: JSON.stringify({ mappings }),
+    }),
+  getSubjectPyqCoverage: (subjectId) =>
+    request(`/catalogue/subjects/${subjectId}/pyq-coverage`),
+
   // PYQs by topic
   getPyqsByTopic: (topicId, params = {}) => {
     const qs = new URLSearchParams(params).toString();
@@ -268,6 +501,16 @@ export const api = {
   searchPyqs: (params = {}) => {
     const qs = new URLSearchParams(params).toString();
     return request(`/catalogue/search?${qs}`);
+  },
+
+  // Analytics
+  getAnalyticsSummary: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/analytics/summary${qs ? `?${qs}` : ''}`);
+  },
+  listAnalyticsEvents: (params = {}) => {
+    const qs = new URLSearchParams(params).toString();
+    return request(`/analytics/events${qs ? `?${qs}` : ''}`);
   },
 
   // Student 360 (super_admin only)

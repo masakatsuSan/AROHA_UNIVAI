@@ -14,23 +14,23 @@ const BLOCK_LABELS = {
 };
 
 const BLOCK_STYLES = {
-  objectives: 'border-blue-200 bg-blue-50',
-  concept: 'border-gray-200 bg-white',
-  definition: 'border-indigo-200 bg-indigo-50/60',
-  formula: 'border-amber-200 bg-amber-50/70',
-  derivation: 'border-violet-200 bg-violet-50/60',
-  workedExample: 'border-emerald-200 bg-emerald-50/60',
-  figure: 'border-gray-200 bg-white',
-  mistake: 'border-rose-200 bg-rose-50/70',
-  examRelevance: 'border-sky-200 bg-sky-50/70',
-  revision: 'border-gray-200 bg-gray-50',
+  objectives: 'border-transparent bg-[#EBF2FF]/70',
+  concept: 'border-[#E2ECFF]/60 bg-white shadow-glass-sm',
+  definition: 'border-transparent bg-[#F4F7FF]',
+  formula: 'border-transparent bg-[#F4F7FF]',
+  derivation: 'border-transparent bg-[#F8FAFF]',
+  workedExample: 'border-[#E2ECFF]/60 bg-white shadow-glass-sm',
+  figure: 'border-[#E2ECFF]/60 bg-white shadow-glass-sm',
+  mistake: 'border-[#E2ECFF]/80 bg-[#F4F7FF]',
+  examRelevance: 'border-transparent bg-[#EBF2FF]/60',
+  revision: 'border-transparent bg-[#EBF2FF]/80',
 };
 
 const MATH_PATTERN = /(\$\$.+?\$\$|\$.+?\$|\\\[.+?\\\]|\\\(.+?\\\))/gs;
 
 function renderInlineMath(text, keyPrefix) {
   if (typeof text !== 'string') {
-    return <span className="text-gray-700">{''}</span>;
+    return <span className="text-[#475569]">{''}</span>;
   }
   const parts = [];
   let lastIndex = 0;
@@ -43,8 +43,7 @@ function renderInlineMath(text, keyPrefix) {
         <span key={`${keyPrefix}-t-${idx}`}>{text.slice(lastIndex, match.index)}</span>
       );
     }
-const raw = match[0];
-    // Strip surrounding delimiters for a readable equation span.
+    const raw = match[0];
     let inner = raw;
     if (inner.startsWith('$$') && inner.endsWith('$$') && inner.length > 4) {
       inner = inner.slice(2, -2);
@@ -58,7 +57,7 @@ const raw = match[0];
     parts.push(
       <code
         key={`${keyPrefix}-m-${idx}`}
-        className="math-inline mx-1 rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[0.95em] text-gray-900"
+        className="math-inline mx-1 rounded-md bg-[#EBF2FF]/85 px-2 py-0.5 font-display text-[0.98em] font-medium text-[#0A1628]"
         aria-label={`Equation: ${inner}`}
       >
         {inner}
@@ -80,37 +79,63 @@ export function TheoryBlock({ block }) {
   const type = block?.type;
   const label = BLOCK_LABELS[type] || 'Topic content';
   const containerStyle = BLOCK_STYLES[type] || BLOCK_STYLES.concept;
+  const isFormula = type === 'formula';
 
   let body;
   if (typeof block?.content !== 'string' || block.content.trim() === '') {
-    body = <p className="text-sm text-gray-500">Content unavailable for this block.</p>;
+    body = <p className="text-sm text-[#94A3B8]">Content unavailable for this block.</p>;
   } else if (type === 'figure') {
     body = (
       <figure>
-        <div className="rounded-md border border-dashed border-gray-300 bg-white p-4 text-center">
-          <span className="text-sm text-gray-500">Figure</span>
+        <div className="rounded-xl border border-dashed border-[#93C5FD] bg-[#F8FAFF] p-5 text-center">
+          <svg
+            viewBox="0 0 280 84"
+            className="mx-auto h-20 w-full max-w-[280px]"
+            fill="none"
+            aria-hidden="true"
+          >
+            <line x1="16" y1="42" x2="72" y2="42" stroke="#2563EB" strokeWidth="1.75" />
+            <circle cx="84" cy="42" r="12" stroke="#2563EB" strokeWidth="1.75" fill="#EBF2FF" />
+            <line x1="96" y1="42" x2="128" y2="42" stroke="#2563EB" strokeWidth="1.75" />
+            <rect x="128" y="24" width="68" height="36" rx="8" stroke="#2563EB" strokeWidth="1.75" fill="#FFFFFF" />
+            <line x1="196" y1="42" x2="264" y2="42" stroke="#2563EB" strokeWidth="1.75" />
+            <path d="M228 42V70H84V54" stroke="#93C5FD" strokeWidth="1.5" strokeDasharray="4 4" />
+            <text x="162" y="46" textAnchor="middle" fill="#0A1628" fontSize="11" fontFamily="Inter, sans-serif">
+              G(s)
+            </text>
+          </svg>
         </div>
-        <figcaption className="mt-2 text-sm text-gray-600">
+        <figcaption className="mt-3 text-sm text-[#475569]">
           {renderInlineMath(block.content, `fig-${block.order ?? 0}`)}
         </figcaption>
       </figure>
     );
   } else if (type === 'objectives') {
     body = (
-      <ul className="list-disc list-inside space-y-1 text-gray-800">
+      <ul className="list-disc list-inside space-y-1.5 text-sm leading-relaxed text-[#475569]">
         <li>{renderInlineMath(block.content, `obj-${block.order ?? 0}`)}</li>
       </ul>
     );
+  } else if (isFormula) {
+    body = (
+      <div className="aroha-math-box text-base leading-relaxed">
+        {renderInlineMath(block.content, `b-${block.order ?? 0}`)}
+      </div>
+    );
   } else {
-    body = <div className="text-gray-800">{renderInlineMath(block.content, `b-${block.order ?? 0}`)}</div>;
+    body = (
+      <div className="text-[15px] leading-relaxed text-[#475569]">
+        {renderInlineMath(block.content, `b-${block.order ?? 0}`)}
+      </div>
+    );
   }
 
   return (
     <section
-      className={`mb-6 rounded-lg border p-5 ${containerStyle}`}
+      className={`mb-6 rounded-2xl border p-6 ${containerStyle}`}
       aria-label={label}
     >
-      <h2 className="mb-3 text-lg font-bold text-gray-900">{label}</h2>
+      <h2 className="aroha-eyebrow mb-3">{label}</h2>
       {body}
     </section>
   );

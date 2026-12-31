@@ -113,10 +113,19 @@ vi.mock('../src/modules/auth/models.js', () => {
     return { ...this };
   };
 
-  return { User: MockUser, Session: MockSession, AdminAssignment: MockAdminAssignment };
+  function MockAuditLog(data) {
+    if (data) Object.assign(this, data);
+    if (!this._id) this._id = `audit-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+  MockAuditLog.prototype.save = mockSave;
+  MockAuditLog.prototype.toSafeObject = function () {
+    return { ...this };
+  };
+
+  return { User: MockUser, Session: MockSession, AdminAssignment: MockAdminAssignment, AuditLog: MockAuditLog };
 });
 
-vi.mock('bcrypt', () => ({
+vi.mock('bcryptjs', () => ({
   hash: async () => 'hashed-password',
   compare: async () => true,
 }));

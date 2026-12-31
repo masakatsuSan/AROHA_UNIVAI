@@ -1,8 +1,12 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { Trash2, ArrowRight } from 'lucide-react';
 import { api } from '../api.js';
+import { guestApi } from '../lib/guestCatalogue.js';
+import { useAuth } from '../contexts/AuthContext.jsx';
 
 export function BookmarksPage() {
+  const { user } = useAuth();
   const [bookmarks, setBookmarks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -12,7 +16,8 @@ export function BookmarksPage() {
     let mounted = true;
     async function load() {
       try {
-        const res = await api.listBookmarks();
+        const client = user ? api : guestApi;
+        const res = await client.listBookmarks();
         if (!mounted) return;
         setBookmarks(res.data?.items || []);
       } catch (err) {
@@ -23,33 +28,34 @@ export function BookmarksPage() {
     }
     load();
     return () => { mounted = false; };
-  }, []);
+  }, [user]);
 
   const handleRemoveBookmark = async (bookmarkId) => {
     try {
-      await api.removeBookmark(bookmarkId);
-      setBookmarks(prev => prev.filter(b => b._id !== bookmarkId));
+      const client = user ? api : guestApi;
+      await client.removeBookmark(bookmarkId);
+      setBookmarks((prev) => prev.filter((b) => b._id !== bookmarkId));
     } catch (err) {
       console.error('Remove bookmark failed:', err);
     }
   };
 
-  const topicBookmarks = bookmarks.filter(b => b.entityType === 'topic');
-  const pyqBookmarks = bookmarks.filter(b => b.entityType === 'pyq');
+  const topicBookmarks = bookmarks.filter((b) => b.entityType === 'topic');
+  const pyqBookmarks = bookmarks.filter((b) => b.entityType === 'pyq');
 
   if (loading) {
     return (
       <div className="flex items-center justify-center py-24">
-        <p className="text-gray-600">Loading bookmarks...</p>
+        <p className="text-sm text-[#475569]">Loading bookmarks...</p>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="p-8 bg-white border border-gray-200 rounded-lg text-center">
-        <p className="text-red-600 mb-2">Could not load bookmarks</p>
-        <p className="text-sm text-gray-600">{error}</p>
+      <div className="aroha-card-sm p-8 text-center">
+        <p className="font-medium text-[#0A1628]">Could not load bookmarks</p>
+        <p className="mt-2 text-sm text-[#475569]">{error}</p>
       </div>
     );
   }
@@ -57,34 +63,38 @@ export function BookmarksPage() {
   const currentBookmarks = activeTab === 'topics' ? topicBookmarks : pyqBookmarks;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-10">
       <section aria-labelledby="heading-bookmarks">
-        <h2 id="heading-bookmarks" className="text-2xl font-semibold text-gray-900">
+        <p className="aroha-eyebrow">Saved Collection</p>
+        <h2 id="heading-bookmarks" className="aroha-heading mt-3 text-3xl sm:text-4xl">
           Bookmarks
         </h2>
-        <p className="mt-1 text-gray-600">
-          Your saved topics and questions for quick access.
+        <p className="mt-3 text-base text-[#475569]">
+          Your saved topics and previous-year questions for quick revision.
         </p>
       </section>
 
-      <div className="border-b border-gray-200">
-        <nav className="flex gap-4" aria-label="Bookmark tabs">
+      {/* Underline Tabs Only */}
+      <div className="border-b border-[#E2ECFF]">
+        <nav className="flex gap-8" aria-label="Bookmark tabs">
           <button
+            type="button"
             onClick={() => setActiveTab('topics')}
-            className={`px-4 py-2 text-sm font-medium border-b-2 transition ${
+            className={`-mb-px border-b-2 pb-3 text-sm font-medium transition tabular-nums ${
               activeTab === 'topics'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-gray-500 hover:text-gray-700'
+                ? 'border-[#2563EB] text-[#2563EB]'
+                : 'border-transparent text-[#475569] hover:text-[#0A1628]'
             }`}
           >
             Topics ({topicBookmarks.length})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('pyqs')}
-            className={`px-4 py-2 text-sm font-medium border-b-2 transition ${
+            className={`-mb-px border-b-2 pb-3 text-sm font-medium transition tabular-nums ${
               activeTab === 'pyqs'
-                ? 'border-blue-600 text-blue-600'
-                : 'border-transparent text-gray-500 hover:text-gray-700'
+                ? 'border-[#2563EB] text-[#2563EB]'
+                : 'border-transparent text-[#475569] hover:text-[#0A1628]'
             }`}
           >
             Questions ({pyqBookmarks.length})
@@ -93,53 +103,55 @@ export function BookmarksPage() {
       </div>
 
       {currentBookmarks.length === 0 ? (
-        <div className="p-12 bg-white border border-gray-200 rounded-lg text-center">
-          <p className="text-gray-700 font-medium text-lg mb-2">
+        <div className="aroha-card-sm p-12 text-center">
+          <p className="font-medium text-[#0A1628]">
             No {activeTab === 'topics' ? 'topic' : 'question'} bookmarks yet
           </p>
-          <p className="text-sm text-gray-600 mb-6">
+          <p className="mt-2 text-sm text-[#475569]">
             {activeTab === 'topics'
-              ? 'Save topics you want to revisit by clicking the bookmark button on any topic page.'
-              : 'Save questions for revision by clicking the bookmark button on any PYQ page.'}
+              ? 'Save topics you want to revisit by clicking Bookmark on any topic page.'
+              : 'Save questions for revision by clicking Bookmark on any PYQ page.'}
           </p>
-          <Link
-            to="/app/subjects"
-            className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 text-sm font-medium"
-          >
-            Browse Subjects
+          <Link to="/subjects" className="aroha-btn-primary mt-6">
+            <span>Browse Syllabus</span>
+            <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
           </Link>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="divide-y divide-[#E2ECFF] border-y border-[#E2ECFF]">
           {currentBookmarks.map((bookmark) => (
             <div
               key={bookmark._id}
-              className="p-4 bg-white border border-gray-200 rounded-lg flex items-center justify-between gap-4"
+              className="flex flex-wrap items-center justify-between gap-4 py-5 sm:px-3"
             >
-              <div className="flex-1 min-w-0">
+              <div className="min-w-0 flex-1">
                 {activeTab === 'topics' && bookmark.topicId && (
                   <Link
                     to={`/subjects/${bookmark.subjectOfferingId}/chapter/${bookmark.topicId?.chapterSlug || ''}/topic/${bookmark.topicId?.slug || ''}`}
-                    className="font-medium text-gray-900 hover:text-blue-700"
+                    className="font-display text-xl font-semibold text-[#0A1628] transition hover:text-[#2563EB]"
                   >
                     {bookmark.topicId?.title || 'Topic'}
                   </Link>
                 )}
                 {activeTab === 'pyqs' && bookmark.pyqId && (
-                  <div className="font-medium text-gray-900">
-                    {bookmark.pyqId?.questionText?.substring(0, 100)}...
-                  </div>
+                  <p className="text-[15px] font-medium text-[#0A1628]">
+                    {bookmark.pyqId?.questionText?.substring(0, 140)}
+                    {(bookmark.pyqId?.questionText?.length || 0) > 140 ? '…' : ''}
+                  </p>
                 )}
-                <p className="text-sm text-gray-500 mt-1">
-                  {bookmark.subjectOfferingId?.subjectId?.title || 'Subject'} ·{' '}
+                <p className="mt-1 text-xs text-[#475569] tabular-nums">
+                  {bookmark.subjectTitle || bookmark.subjectOfferingId?.subjectId?.title || 'Subject'}
+                  {' · '}
                   {bookmark.createdAt ? new Date(bookmark.createdAt).toLocaleDateString() : 'Saved'}
                 </p>
               </div>
               <button
+                type="button"
                 onClick={() => handleRemoveBookmark(bookmark._id)}
-                className="px-3 py-1.5 text-sm text-red-600 hover:bg-red-50 rounded border border-red-200"
+                className="aroha-btn-secondary py-2 text-xs text-[#475569] hover:text-[#0A1628]"
               >
-                Remove
+                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <span>Remove</span>
               </button>
             </div>
           ))}

@@ -116,7 +116,16 @@ vi.mock('../src/modules/auth/models.js', () => {
     return { ...this };
   };
 
-  return { User: MockUser, Session: MockSession, AdminAssignment: MockAdminAssignment };
+  function MockAuditLog(data) {
+    if (data) Object.assign(this, data);
+    if (!this._id) this._id = `audit-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+  MockAuditLog.prototype.save = mockSave;
+  MockAuditLog.prototype.toSafeObject = function () {
+    return { ...this };
+  };
+
+  return { User: MockUser, Session: MockSession, AdminAssignment: MockAdminAssignment, AuditLog: MockAuditLog };
 });
 
 vi.mock('bcrypt', () => ({
@@ -301,12 +310,15 @@ describe('auth routes', () => {
   });
 
   describe('assignment routes', () => {
+    const validOperatorId = '000000000000000000000002';
+    const validSubjectId = '000000000000000000000001';
+
     it('super_admin can create an assignment', async () => {
       const app = buildApp();
       const res = await request(app)
         .post('/api/v1/auth/assignments')
         .set('Authorization', 'Bearer token-admin-001-subject-001')
-        .send({ subjectId: 'subject-001' });
+        .send({ operatorId: validOperatorId, subjectId: validSubjectId });
       expect(res.status).toBe(201);
       expect(res.body.success).toBe(true);
     });
@@ -316,7 +328,7 @@ describe('auth routes', () => {
       const res = await request(app)
         .post('/api/v1/auth/assignments')
         .set('Authorization', 'Bearer token-operator-001-subject-001')
-        .send({ subjectId: 'subject-001' });
+        .send({ operatorId: validOperatorId, subjectId: validSubjectId });
       expect(res.status).toBe(403);
       expect(res.body.success).toBe(false);
     });
@@ -326,7 +338,7 @@ describe('auth routes', () => {
       const res = await request(app)
         .post('/api/v1/auth/assignments')
         .set('Authorization', 'Bearer token-student-001-subject-001')
-        .send({ subjectId: 'subject-001' });
+        .send({ operatorId: validOperatorId, subjectId: validSubjectId });
       expect(res.status).toBe(403);
       expect(res.body.success).toBe(false);
     });
@@ -346,7 +358,7 @@ describe('auth routes', () => {
       await request(app)
         .post('/api/v1/auth/assignments')
         .set('Authorization', 'Bearer token-admin-001-subject-001')
-        .send({ subjectId: 'subject-001' });
+        .send({ operatorId: validOperatorId, subjectId: validSubjectId });
       const res = await request(app)
         .get('/api/v1/auth/assignments')
         .set('Authorization', 'Bearer token-admin-001-subject-001');
@@ -360,9 +372,9 @@ describe('auth routes', () => {
       await request(app)
         .post('/api/v1/auth/assignments')
         .set('Authorization', 'Bearer token-admin-001-subject-001')
-        .send({ subjectId: 'subject-001' });
+        .send({ operatorId: validOperatorId, subjectId: validSubjectId });
       const res = await request(app)
-        .delete('/api/v1/auth/assignments/subject-001')
+        .delete(`/api/v1/auth/assignments/${validOperatorId}/${validSubjectId}`)
         .set('Authorization', 'Bearer token-admin-001-subject-001');
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);
@@ -373,9 +385,9 @@ describe('auth routes', () => {
       await request(app)
         .post('/api/v1/auth/assignments')
         .set('Authorization', 'Bearer token-admin-001-subject-001')
-        .send({ subjectId: 'subject-001' });
+        .send({ operatorId: validOperatorId, subjectId: validSubjectId });
       const res = await request(app)
-        .get('/api/v1/auth/assignments/subject/subject-001')
+        .get(`/api/v1/auth/assignments/subject/${validSubjectId}`)
         .set('Authorization', 'Bearer token-admin-001-subject-001');
       expect(res.status).toBe(200);
       expect(res.body.success).toBe(true);

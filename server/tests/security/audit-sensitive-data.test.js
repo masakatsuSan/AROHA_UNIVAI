@@ -93,43 +93,11 @@ makeModel.prototype.toObject = function () { return { ...this }; };
 makeModel.prototype.comparePassword = async function (candidate) {
   if (typeof this.passwordHash !== 'string') return false;
   if (this.passwordHash.startsWith('$2')) {
-    const bcrypt = (await import('bcrypt')).default;
+    const bcrypt = (await import('bcryptjs')).default;
     return bcrypt.compare(candidate, this.passwordHash);
   }
   return this.passwordHash === candidate;
 };
-
-function mockFind(query, store) {
-  const found = Array.from(store.values()).filter((d) => {
-    const q = { ...query };
-    for (const [k, v] of Object.entries(q)) {
-      if (typeof v === 'object' && v !== null) {
-        if (v.$ne !== undefined && d[k] === v.$ne) return false;
-        if (v.$in !== undefined && !v.$in.includes(d[k])) return false;
-        continue;
-      }
-      if (d[k] !== v) return false;
-    }
-    return true;
-  });
-  return chainable(found.map((d) => new makeModel(d, store)));
-}
-
-function mockCountDocuments(query, store) {
-  const found = Array.from(store.values()).filter((d) => {
-    const q = { ...query };
-    for (const [k, v] of Object.entries(q)) {
-      if (typeof v === 'object' && v !== null) {
-        if (v.$ne !== undefined && d[k] === v.$ne) return false;
-        if (v.$in !== undefined && !v.$in.includes(d[k])) return false;
-        continue;
-      }
-      if (d[k] !== v) return false;
-    }
-    return true;
-  });
-  return Promise.resolve(found.length);
-}
 
 vi.mock('../../src/modules/auth/models.js', () => {
   function User(data) { makeModel.call(this, data, userStore); }

@@ -24,8 +24,7 @@ function mockSave() {
   return Promise.resolve(this);
 }
 
-function chainable(initialResult, store) {
-  const targetStore = store || student360Store;
+function chainable(initialResult) {
   let result = initialResult;
   let skipN = 0;
   let limitN = null;

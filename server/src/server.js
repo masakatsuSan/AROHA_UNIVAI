@@ -9,9 +9,17 @@ if (!process.env.SESSION_SECRET) process.env.SESSION_SECRET = crypto.randomBytes
 if (!process.env.JWT_ACCESS_SECRET) process.env.JWT_ACCESS_SECRET = crypto.randomBytes(32).toString('hex');
 if (!process.env.JWT_REFRESH_SECRET) process.env.JWT_REFRESH_SECRET = crypto.randomBytes(32).toString('hex');
 
+import path from 'path';
+import fs from 'fs';
+import { fileURLToPath } from 'url';
+import express from 'express';
 import { createApp, notFound, errorHandler } from './app.js';
 import { connectDB, disconnectDB } from './config/db.js';
 import { getConfig, ConfigError } from './config/index.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const clientDistPath = path.resolve(__dirname, '../../client/dist');
 
 let config;
 try {
@@ -26,6 +34,15 @@ try {
 }
 
 const app = createApp();
+if (fs.existsSync(clientDistPath)) {
+  app.use(express.static(clientDistPath));
+  app.get('*', (req, res, next) => {
+    if (req.path.startsWith('/api/') || req.path === '/health') {
+      return next();
+    }
+    return res.sendFile(path.join(clientDistPath, 'index.html'));
+  });
+}
 app.use(notFound);
 app.use(errorHandler);
 

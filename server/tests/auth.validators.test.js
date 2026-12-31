@@ -11,7 +11,7 @@ import {
 
 describe('auth validators', () => {
   describe('registerSchema', () => {
-    it('accepts valid registration', () => {
+    it('accepts valid registration without role', () => {
       const data = validate(registerSchema, {
         email: 'student@example.com',
         password: 'SecurePass123',
@@ -19,16 +19,16 @@ describe('auth validators', () => {
       });
       expect(data.email).toBe('student@example.com');
       expect(data.password).toBe('SecurePass123');
-      expect(data.role).toBe('student');
+      expect(data.role).toBeUndefined();
     });
 
-    it('accepts operator role', () => {
+    it('strips client-supplied privileged role', () => {
       const data = validate(registerSchema, {
         email: 'ops@example.com',
         password: 'SecurePass123',
         role: 'operator',
       });
-      expect(data.role).toBe('operator');
+      expect(data.role).toBeUndefined();
     });
 
     it('rejects invalid email', () => {

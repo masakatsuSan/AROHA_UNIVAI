@@ -1,64 +1,174 @@
+import { useState, useEffect } from 'react';
+import { api } from '../api.js';
+
 export function SuperAdminAuditLogs() {
+  const [logs, setLogs] = useState([]);
+  const [departments, setDepartments] = useState([]);
+  const [filters, setFilters] = useState({ departmentId: '', action: '', targetType: '', from: '', to: '' });
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  useEffect(() => {
+    api.listDisciplines({ limit: 100 })
+      .then((res) => setDepartments(res.data?.items || []))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    setLoading(true);
+    setError(null);
+    const params = { page, limit: 20 };
+    if (filters.departmentId) params.departmentId = filters.departmentId;
+    if (filters.action) params.action = filters.action;
+    if (filters.targetType) params.targetType = filters.targetType;
+    if (filters.from) params.from = filters.from;
+    if (filters.to) params.to = filters.to;
+
+    api.listAuditLogs(params)
+      .then((res) => {
+        if (!mounted) return;
+        const list = res.data?.logs || res.data?.items || [];
+        setLogs(list);
+        setTotal(res.data?.total ?? list.length);
+      })
+      .catch((err) => {
+        if (mounted) setError(err.message || 'Could not load audit logs.');
+      })
+      .finally(() => {
+        if (mounted) setLoading(false);
+      });
+    return () => { mounted = false; };
+  }, [page, filters]);
+
+  const totalPages = Math.max(1, Math.ceil(total / 20));
+
   return (
-    <div className="space-y-8">
-      <header className="flex justify-between items-center">
-        <div>
-          <h1 className="text-3xl font-bold text-gray-900">Audit Logs</h1>
-          <p className="text-gray-600 mt-1">Track all administrative actions and system events</p>
-        </div>
-        <div className="flex gap-3">
-          <select className="px-3 py-2 border border-gray-300 rounded-md">
-            <option>All Actions</option>
-            <option>User Management</option>
-            <option>Content Changes</option>
-            <option>Permission Changes</option>
-          </select>
-          <input type="date" className="px-3 py-2 border border-gray-300 rounded-md" />
-        </div>
+    <div className="space-y-6">
+      <header className="border-b border-[#E2ECFF] pb-6">
+        <p className="aroha-eyebrow">Governance &amp; Security Trail</p>
+        <h1 className="aroha-heading mt-2 text-3xl">Audit Logs</h1>
+        <p className="mt-2 text-sm text-[#475569]">
+          Searchable operational trail filtered by department, action, resource type, and date range. Passwords and tokens are never stored.
+        </p>
       </header>
 
-      <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
-        <table className="w-full">
-          <thead className="bg-gray-50 border-b border-gray-200">
-            <tr>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Timestamp</th>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Actor</th>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Action</th>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Target</th>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">Details</th>
-              <th className="px-6 py-3 text-left text-xs font-semibold text-gray-600 uppercase">IP Address</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-200">
-            {[
-              { time: '2024-01-15 14:32:10', actor: 'superadmin@makaut.ac.in', action: 'Created Subject', target: 'Control Systems (EE301)', details: 'Subject created with EE discipline scope', ip: '192.168.1.100' },
-              { time: '2024-01-15 14:28:45', actor: 'operator1@makaut.ac.in', action: 'Published Theory', target: 'Transfer Function', details: 'Version 3 published after review', ip: '192.168.1.105' },
-              { time: '2024-01-15 14:15:20', actor: 'superadmin@makaut.ac.in', action: 'Invited Operator', target: 'operator4@makaut.ac.in', details: 'Assigned to ECE department', ip: '192.168.1.100' },
-              { time: '2024-01-15 13:52:10', actor: 'operator2@makaut.ac.in', action: 'Mapped PYQ', target: 'PYQ #1234 → Signals & Systems', details: 'Mapped 2022 Q5 to Fourier Series topic', ip: '192.168.1.105' },
-              { time: '2024-01-15 13:30:05', actor: 'superadmin@makaut.ac.in', action: 'Suspended Operator', target: 'operator3@makaut.ac.in', details: 'Policy violation - unauthorized content changes', ip: '192.168.1.100' },
-              { time: '2024-01-15 12:45:30', actor: 'operator1@makaut.ac.in', action: 'Created Unit', target: 'Unit 5 - State Space', details: 'Draft created for Control Systems', ip: '192.168.1.105' },
-              { time: '2024-01-15 11:20:15', actor: 'superadmin@makaut.ac.in', action: 'Updated Permissions', target: 'operator1@makaut.ac.in', details: 'Added Power Systems to assignment', ip: '192.168.1.100' },
-            ].map((log, i) => (
-              <tr key={i} className="hover:bg-gray-50">
-                <td className="px-6 py-4 text-sm font-mono text-gray-700">{log.time}</td>
-                <td className="px-6 py-4 text-sm text-gray-700">{log.actor}</td>
-                <td className="px-6 py-4">
-                  <span className="px-2 py-1 text-xs font-medium bg-blue-100 text-blue-700 rounded">{log.action}</span>
-                </td>
-                <td className="px-6 py-4 text-sm text-gray-700">{log.target}</td>
-                <td className="px-6 py-4 text-sm text-gray-500 max-w-xs truncate">{log.details}</td>
-                <td className="px-6 py-4 text-sm font-mono text-gray-500">{log.ip}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+      <div className="aroha-card-sm grid gap-3 p-4 sm:grid-cols-2 lg:grid-cols-5">
+        <select
+          value={filters.departmentId}
+          onChange={(e) => { setPage(1); setFilters({ ...filters, departmentId: e.target.value }); }}
+          aria-label="Filter by department"
+          className="aroha-input"
+        >
+          <option value="">All departments</option>
+          {departments.map((d) => <option key={d._id} value={d._id}>{d.code}</option>)}
+        </select>
+        <input
+          placeholder="Action (e.g. create_subject)"
+          value={filters.action}
+          onChange={(e) => { setPage(1); setFilters({ ...filters, action: e.target.value }); }}
+          className="aroha-input"
+        />
+        <input
+          placeholder="Resource (e.g. Subject)"
+          value={filters.targetType}
+          onChange={(e) => { setPage(1); setFilters({ ...filters, targetType: e.target.value }); }}
+          className="aroha-input"
+        />
+        <input
+          type="date"
+          aria-label="From date"
+          value={filters.from}
+          onChange={(e) => { setPage(1); setFilters({ ...filters, from: e.target.value }); }}
+          className="aroha-input"
+        />
+        <input
+          type="date"
+          aria-label="To date"
+          value={filters.to}
+          onChange={(e) => { setPage(1); setFilters({ ...filters, to: e.target.value }); }}
+          className="aroha-input"
+        />
       </div>
 
-      <div className="flex justify-center gap-2">
-        <button className="px-4 py-2 border border-gray-300 rounded-md text-gray-600 hover:bg-gray-100 disabled:opacity-50" disabled>Previous</button>
-        <span className="flex items-center px-4 text-sm text-gray-600">Page 1 of 12</span>
-        <button className="px-4 py-2 border border-gray-300 rounded-md text-gray-600 hover:bg-gray-100">Next</button>
-      </div>
+      {error ? (
+        <div role="alert" className="aroha-card-sm border-[#93C5FD] bg-[#EBF2FF]/60 p-6 text-sm text-[#0A1628]">
+          {error}
+        </div>
+      ) : loading ? (
+        <div className="aroha-card-sm p-10 text-center text-sm text-[#475569]">Loading audit logs...</div>
+      ) : logs.length === 0 ? (
+        <div className="aroha-card-sm p-10 text-center text-sm text-[#475569]">
+          No audit log entries match the current filters.
+        </div>
+      ) : (
+        <div className="aroha-card-sm overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <thead className="border-b border-[#E2ECFF] bg-[#F8FAFF] text-xs font-medium uppercase tracking-[0.08em] text-[#475569]">
+              <tr>
+                <th className="px-5 py-3">Timestamp</th>
+                <th className="px-5 py-3">Actor</th>
+                <th className="px-5 py-3">Department</th>
+                <th className="px-5 py-3">Action</th>
+                <th className="px-5 py-3">Resource</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#E2ECFF]">
+              {logs.map((log, idx) => (
+                <tr key={log._id || idx} className="hover:bg-[#F8FAFF]">
+                  <td className="px-5 py-3 font-mono text-xs text-[#475569]">
+                    {log.createdAt || log.timestamp
+                      ? new Date(log.createdAt || log.timestamp).toLocaleString()
+                      : '—'}
+                  </td>
+                  <td className="px-5 py-3 text-[#0A1628]">
+                    {log.actorId?.email || log.actorEmail || String(log.actorId || '—')}
+                  </td>
+                  <td className="px-5 py-3 text-[#475569]">
+                    {log.departmentId?.code || '—'}
+                  </td>
+                  <td className="px-5 py-3">
+                    <span className="rounded-full bg-[#EBF2FF] px-2.5 py-0.5 text-xs font-medium text-[#2563EB]">
+                      {log.action || 'event'}
+                    </span>
+                  </td>
+                  <td className="px-5 py-3 text-xs text-[#475569]">
+                    {log.targetType || '—'}
+                    {log.newValue?.title ? ` · ${log.newValue.title}` : ''}
+                    {log.newValue?.status ? ` (${log.previousValue?.status ? `${log.previousValue.status} → ` : ''}${log.newValue.status})` : ''}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {total > 20 && (
+        <div className="flex items-center justify-center gap-3">
+          <button
+            type="button"
+            disabled={page === 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+            className="aroha-btn-secondary py-1.5 text-xs disabled:opacity-40"
+          >
+            Previous
+          </button>
+          <span className="text-sm text-[#475569] tabular-nums">
+            Page {page} of {totalPages}
+          </span>
+          <button
+            type="button"
+            disabled={page >= totalPages}
+            onClick={() => setPage((p) => p + 1)}
+            className="aroha-btn-secondary py-1.5 text-xs disabled:opacity-40"
+          >
+            Next
+          </button>
+        </div>
+      )}
     </div>
   );
 }

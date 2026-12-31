@@ -38,32 +38,37 @@ export default function VerifyEmailPage() {
   }, [token]);
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-slate-100 px-4 py-12">
-      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+    <div className="aroha-canvas flex min-h-screen items-center justify-center px-4 py-16">
+      <div className="aroha-card-sm w-full max-w-md p-8 text-center">
         {status === 'loading' && (
           <>
-            <span className="mx-auto inline-block h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-blue-600" aria-hidden="true" />
-            <h1 className="mt-4 text-xl font-semibold text-slate-900">Verifying your email...</h1>
+            <span
+              className="mx-auto inline-block h-8 w-8 animate-spin rounded-full border-2 border-[#E2ECFF] border-t-[#2563EB]"
+              aria-hidden="true"
+            />
+            <h1 className="aroha-heading mt-5 text-2xl">Verifying your email...</h1>
           </>
         )}
         {status === 'success' && (
           <>
-            <h1 className="text-xl font-semibold text-slate-900">Email verified</h1>
-            <p className="mt-3 text-sm text-slate-600">{message}</p>
-            <Link to="/login" className="mt-6 inline-block rounded-lg bg-blue-600 px-4 py-2.5 font-medium text-white hover:bg-blue-700">
+            <p className="aroha-eyebrow">Verified</p>
+            <h1 className="aroha-heading mt-2 text-3xl">Email verified</h1>
+            <p className="mt-3 text-sm text-[#475569]">{message}</p>
+            <Link to="/login" className="aroha-btn-primary mt-6">
               Log in
             </Link>
           </>
         )}
         {status === 'error' && (
           <>
-            <h1 className="text-xl font-semibold text-slate-900">Verification failed</h1>
-            <p role="alert" className="mt-3 text-sm text-red-700">{message}</p>
+            <p className="aroha-eyebrow">Verification</p>
+            <h1 className="aroha-heading mt-2 text-3xl">Verification failed</h1>
+            <p role="alert" className="mt-3 text-sm text-[#475569]">{message}</p>
             <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
-              <Link to="/login" className="rounded-lg bg-blue-600 px-4 py-2.5 font-medium text-white hover:bg-blue-700">
+              <Link to="/login" className="aroha-btn-primary">
                 Log in
               </Link>
-              <Link to="/register" className="rounded-lg border border-slate-300 px-4 py-2.5 font-medium text-slate-700 hover:bg-slate-50">
+              <Link to="/register" className="aroha-btn-secondary">
                 Create an account
               </Link>
             </div>

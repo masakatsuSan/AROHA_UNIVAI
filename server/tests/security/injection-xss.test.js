@@ -57,7 +57,7 @@ makeModel.prototype.toObject = function () { return { ...this }; };
 makeModel.prototype.comparePassword = async function (candidate) {
   if (typeof this.passwordHash !== 'string') return false;
   if (this.passwordHash.startsWith('$2')) {
-    const bcrypt = (await import('bcrypt')).default;
+    const bcrypt = (await import('bcryptjs')).default;
     return bcrypt.compare(candidate, this.passwordHash);
   }
   return this.passwordHash === candidate;
@@ -77,24 +77,6 @@ function mockFind(query, store) {
     return true;
   });
   return chainable(found.map((d) => new makeModel(d, store)));
-}
-
-function mockFindOne(query, store) {
-  const found = Array.from(store.values()).find((d) => {
-    const q = { ...query };
-    for (const [k, v] of Object.entries(q)) {
-      if (typeof v === 'object' && v !== null) {
-        if (v.$ne !== undefined && d[k] === v.$ne) return false;
-        if (v.$in !== undefined && !v.$in.includes(d[k])) return false;
-        continue;
-      }
-      if (d[k] !== v) return false;
-    }
-    return true;
-  }) || null;
-  if (!found) return chainable(null);
-  const doc = new makeModel(found, store);
-  return chainable(doc);
 }
 
 vi.mock('../../src/modules/auth/models.js', () => {

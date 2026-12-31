@@ -19,17 +19,6 @@ function mockSave() {
   return Promise.resolve(this);
 }
 
-function chainable(initialResult) {
-  let result = initialResult;
-  const thenable = {
-    sort: () => thenable,
-    skip: () => thenable,
-    limit: () => thenable,
-    lean: () => Promise.resolve(result),
-  };
-  return thenable;
-}
-
 function makeModel(data) {
   if (data) Object.assign(this, data);
   if (!this._id) this._id = `obj-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -42,7 +31,7 @@ makeModel.prototype.toObject = function () { return { ...this }; };
 makeModel.prototype.comparePassword = async function (candidate) {
   if (typeof this.passwordHash !== 'string') return false;
   if (this.passwordHash.startsWith('$2')) {
-    const bcrypt = (await import('bcrypt')).default;
+    const bcrypt = (await import('bcryptjs')).default;
     return bcrypt.compare(candidate, this.passwordHash);
   }
   return this.passwordHash === candidate;
@@ -112,8 +101,8 @@ describe('File Upload Validation', () => {
       expect(isAllowedMimeType('image/webp')).toBe(true);
     });
 
-    it('allows SVG images', () => {
-      expect(isAllowedMimeType('image/svg+xml')).toBe(true);
+    it('rejects SVG images', () => {
+      expect(isAllowedMimeType('image/svg+xml')).toBe(false);
     });
 
     it('rejects executable files', () => {

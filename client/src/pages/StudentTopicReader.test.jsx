@@ -5,10 +5,13 @@ import { StudentTopicReader } from '../pages/StudentTopicReader.jsx';
 import { api } from '../api.js';
 
 vi.mock('../api.js', () => ({
+  getAccessToken: vi.fn(() => null),
   api: {
     resolveCataloguePath: vi.fn(),
     getTheoryContentPreview: vi.fn(),
     getStudentCatalog: vi.fn(),
+    saveProgress: vi.fn(),
+    addBookmark: vi.fn(),
   },
 }));
 

@@ -1,7 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 import express from 'express';
-import { errorHandler } from '../../src/middleware/errorHandler.js';
 import { router } from '../../src/modules/auth/index.js';
 
 vi.mock('../../src/modules/auth/policies.js', () => ({
@@ -13,6 +12,7 @@ vi.mock('../../src/modules/auth/policies.js', () => ({
     }
     next();
   },
+  optionalAuth: (_req, _res, next) => next(),
   requireSuperAdmin: (req, res, next) => {
     if (!req.user || req.user.role !== 'super_admin') {
       const err = new Error('Insufficient permissions');
@@ -105,7 +105,7 @@ makeModel.prototype.toObject = function () { return { ...this }; };
 makeModel.prototype.comparePassword = async function (candidate) {
   if (typeof this.passwordHash !== 'string') return false;
   if (this.passwordHash.startsWith('$2')) {
-    const bcrypt = (await import('bcrypt')).default;
+    const bcrypt = (await import('bcryptjs')).default;
     return bcrypt.compare(candidate, this.passwordHash);
   }
   return this.passwordHash === candidate;
@@ -226,9 +226,6 @@ vi.mock('../../src/modules/analytics/models.js', () => {
 });
 
 const student1Id = '000000000000000000000001';
-const student2Id = '000000000000000000000002';
-const operatorId = '000000000000000000000003';
-const adminId = '000000000000000000000004';
 
 function buildAuthApp(userId = student1Id, role = 'student') {
   const app = express();

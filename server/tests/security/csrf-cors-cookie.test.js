@@ -56,7 +56,7 @@ makeModel.prototype.toObject = function () { return { ...this }; };
 makeModel.prototype.comparePassword = async function (candidate) {
   if (typeof this.passwordHash !== 'string') return false;
   if (this.passwordHash.startsWith('$2')) {
-    const bcrypt = (await import('bcrypt')).default;
+    const bcrypt = (await import('bcryptjs')).default;
     return bcrypt.compare(candidate, this.passwordHash);
   }
   return this.passwordHash === candidate;
@@ -113,7 +113,7 @@ vi.mock('../../src/modules/auth/models.js', () => {
   User.prototype.comparePassword = async function (candidate) {
     if (typeof this.passwordHash !== 'string') return false;
     if (this.passwordHash.startsWith('$2')) {
-      const bcrypt = (await import('bcrypt')).default;
+      const bcrypt = (await import('bcryptjs')).default;
       return bcrypt.compare(candidate, this.passwordHash);
     }
     return this.passwordHash === candidate;
@@ -169,7 +169,7 @@ beforeAll(() => {
 beforeEach(async () => {
   userStore.clear();
   sessionStore.clear();
-  const bcrypt = (await import('bcrypt')).default;
+  const bcrypt = (await import('bcryptjs')).default;
   const hash = await bcrypt.hash('Password123!', 4);
   userStore.set(userId, { _id: userId, email: 'admin@example.com', role: 'super_admin', status: 'active', passwordHash: hash, createdAt: new Date() });
 });

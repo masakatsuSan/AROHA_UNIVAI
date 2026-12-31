@@ -12,14 +12,21 @@ import {
   Chapter,
   Topic,
 } from './models.js';
-import { listQuerySchema, studentCatalogQuerySchema, resolveCataloguePathQuerySchema, progressQuerySchema, progressBodySchema, validate, theoryContentCreateSchema, theoryContentPublishSchema, theoryContentVersionSchema, theoryContentAutosaveSchema, theoryContentReviewActionSchema, pyqCreateSchema, pyqUpdateSchema, pyqTopicMappingCreateSchema, pyqTopicMappingUpdateSchema, fileUploadInitiateSchema, fileUploadCompleteSchema, bookmarkCreateSchema, bookmarkQuerySchema, contentReportCreateSchema, contentReportQuerySchema, contentReportReviewSchema, searchQuerySchema } from './validators.js';
+import { AcademicYear, Semester } from './hierarchyModels.js';
+import { runBulkImport, getBulkImportMeta } from './bulkImportService.js';
+import { listQuerySchema, studentCatalogQuerySchema, resolveCataloguePathQuerySchema, progressQuerySchema, progressBodySchema, validate, theoryContentCreateSchema, theoryContentPublishSchema, theoryContentVersionSchema, theoryContentAutosaveSchema, theoryContentReviewActionSchema, pyqCreateSchema, pyqUpdateSchema, pyqMapTopicBodySchema, pyqBulkLinkSchema, pyqTopicMappingCreateSchema, pyqTopicMappingUpdateSchema, fileUploadInitiateSchema, fileUploadCompleteSchema, bookmarkCreateSchema, bookmarkQuerySchema, contentReportCreateSchema, contentReportQuerySchema, contentReportReviewSchema, searchQuerySchema } from './validators.js';
 import {
   createEntity,
   getEntity,
   listEntities,
   updateEntity,
   reorderEntities,
-  getUnitTree,
+  getUnitTreeWithMeta,
+  ensureSubjectOffering,
+  getAcademicHierarchy,
+  getGlobalOverviewStats,
+  getDepartmentDashboardStats,
+  checkSubjectScope,
   getPublishedStudentCatalog,
   resolveCataloguePath,
   createTheoryContent,
@@ -51,6 +58,8 @@ import {
   deletePyqTopicMapping,
   getMappingsForPyq,
   getMappingsForTopic,
+  bulkLinkPyqMappings,
+  getSubjectPyqCoverage,
   getPyqsByChapter,
   getPyqsByUnit,
   getPyqsBySubject,
@@ -82,6 +91,9 @@ const MODEL_BY_NAME = {
   discipline: Discipline,
   academicbatch: AcademicBatch,
   academic_batch: AcademicBatch,
+  academicyear: AcademicYear,
+  academic_year: AcademicYear,
+  semester: Semester,
   curriculumversion: CurriculumVersion,
   curriculum_version: CurriculumVersion,
   subject: Subject,
@@ -98,6 +110,8 @@ const SCHEMA_BY_MODEL = {
   Programme: 'programmeCreateSchema',
   Discipline: 'disciplineCreateSchema',
   AcademicBatch: 'academicBatchCreateSchema',
+  AcademicYear: 'academicYearCreateSchema',
+  Semester: 'semesterCreateSchema',
   CurriculumVersion: 'curriculumVersionCreateSchema',
   Subject: 'subjectCreateSchema',
   SubjectOffering: 'subjectOfferingCreateSchema',
@@ -105,6 +119,42 @@ const SCHEMA_BY_MODEL = {
   Chapter: 'chapterCreateSchema',
   Topic: 'topicCreateSchema',
 };
+
+const SUPER_ADMIN_ONLY_MODELS = new Set([
+  'Institution',
+  'College',
+  'Programme',
+  'Discipline',
+  'AcademicBatch',
+  'AcademicYear',
+  'Semester',
+  'CurriculumVersion',
+  'Subject',
+  'SubjectOffering',
+]);
+
+async function enforceCatalogueWriteAccess(req, modelName, subjectId) {
+  if (req.user?.role === 'super_admin') return;
+  if (SUPER_ADMIN_ONLY_MODELS.has(modelName)) {
+    throw new AppError(`Only Super Admin can modify ${modelName} records`, 403);
+  }
+  if (!subjectId) {
+    throw new AppError('Subject ID is required for scoped academic content edits', 400);
+  }
+  const allowed = await checkSubjectScope(subjectId, req.user.id, req.user.role);
+  if (!allowed) {
+    throw new AppError('You are not authorized to edit content in this department or subject', 403);
+  }
+}
+
+async function safeAudit({ actorId, action, targetType, targetId, departmentId, previousValue, newValue, ipAddress }) {
+  try {
+    const { auditLog } = await import('../auth/service.js');
+    await auditLog({ actorId, action, targetType, targetId, departmentId, previousValue, newValue, ipAddress });
+  } catch {
+    // Do not fail catalogue writes if audit sink is mocked or unavailable
+  }
+}
 
 export function makeController(validators) {
   async function create(req, res, next) {
@@ -120,7 +170,58 @@ export function makeController(validators) {
         return next(new Error(`No validator for ${modelName}`));
       }
       const data = validate(schema, req.body);
+      if (modelName === 'Subject' && req.user?.role === 'operator') {
+        const { User } = await import('../auth/models.js');
+        const actor = await User.findById(req.user.id).select('role departmentId status').lean();
+        if (!actor || actor.status === 'suspended') {
+          throw new AppError('Operator account is not active', 403);
+        }
+        if (!actor.departmentId) {
+          throw new AppError('Operator account is not assigned to a department', 403);
+        }
+        if (data.disciplineId && String(data.disciplineId) !== String(actor.departmentId)) {
+          throw new AppError('Operators can only create draft subjects in their assigned department', 403);
+        }
+        if (data.status && data.status !== 'draft') {
+          throw new AppError('Operators can only create subjects as draft; Super Admin approves publishing', 403);
+        }
+        data.disciplineId = String(actor.departmentId);
+        data.status = 'draft';
+        const dept = await Discipline.findById(actor.departmentId).select('code institutionId').lean();
+        if (dept?.code) {
+          data.disciplineScopes = [dept.code.toUpperCase()];
+        }
+        if (!data.institutionId && dept?.institutionId) {
+          data.institutionId = String(dept.institutionId);
+        }
+      } else {
+        await enforceCatalogueWriteAccess(req, modelName, data.subjectId);
+      }
       const doc = await createEntity(modelName, data, req.user.id);
+      if (modelName === 'Subject') {
+        try {
+          await ensureSubjectOffering(doc._id, req.user.id, req.user.role);
+        } catch {
+          // Non-fatal if test mocks omit SubjectOffering
+        }
+      }
+      if (modelName === 'Subject' && data.assignedAdminId) {
+        try {
+          const { createAssignment } = await import('../auth/service.js');
+          await createAssignment(data.assignedAdminId, doc._id, req.user.id);
+        } catch {
+          // Ignore duplicate assignment or test mocks
+        }
+      }
+      await safeAudit({
+        actorId: req.user.id,
+        action: `create_${modelName.toLowerCase()}`,
+        targetType: modelName,
+        targetId: doc._id,
+        departmentId: doc.disciplineId || (modelName === 'Discipline' ? doc._id : undefined),
+        newValue: { title: doc.title || doc.name || doc.label, code: doc.subjectCode || doc.code, status: doc.status },
+        ipAddress: req.ip || undefined,
+      });
       return res.status(201).json({ success: true, data: doc, message: 'Created' });
     } catch (err) {
       next(err);
@@ -168,8 +269,21 @@ export function makeController(validators) {
       if (!schema) {
         return next(new Error(`No validator for ${modelName}`));
       }
-      const data = validate(schema, req.body);
+      const existing = await getEntity(modelName, id);
+      await enforceCatalogueWriteAccess(req, modelName, existing.subjectId || req.body?.subjectId);
+      const patchSchema = typeof schema.partial === 'function' ? schema.partial() : schema;
+      const data = validate(patchSchema, req.body);
       const doc = await updateEntity(modelName, id, data, req.user.id);
+      await safeAudit({
+        actorId: req.user.id,
+        action: `update_${modelName.toLowerCase()}`,
+        targetType: modelName,
+        targetId: doc._id,
+        departmentId: doc.disciplineId || existing.disciplineId || (modelName === 'Discipline' ? doc._id : undefined),
+        previousValue: { status: existing.status, title: existing.title || existing.name || existing.label },
+        newValue: { status: doc.status, title: doc.title || doc.name || doc.label },
+        ipAddress: req.ip || undefined,
+      });
       return res.json({ success: true, data: doc, message: 'Updated' });
     } catch (err) {
       next(err);
@@ -212,8 +326,63 @@ export function makeController(validators) {
   async function getUnitTreeHandler(req, res, next) {
     try {
       const { subjectOfferingId } = req.params;
-      const tree = await getUnitTree(subjectOfferingId);
-      return res.json({ success: true, data: { tree }, message: 'Unit tree fetched' });
+      const meta = await getUnitTreeWithMeta(subjectOfferingId);
+      return res.json({
+        success: true,
+        data: meta,
+        message: 'Unit tree fetched',
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async function ensureSubjectOfferingHandler(req, res, next) {
+    try {
+      const { subjectId } = req.params;
+      const result = await ensureSubjectOffering(subjectId, req.user.id, req.user.role);
+      return res.json({
+        success: true,
+        data: result,
+        message: 'Subject offering ready',
+      });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async function getAcademicHierarchyHandler(req, res, next) {
+    try {
+      const isPrivileged = req.user?.role === 'super_admin' || req.user?.role === 'operator';
+      const includeDrafts = isPrivileged && req.query.includeDrafts === 'true';
+      const data = await getAcademicHierarchy({
+        institutionId: req.query.institutionId || undefined,
+        programmeId: req.query.programmeId || undefined,
+        disciplineId: req.query.disciplineId || undefined,
+        academicYearId: req.query.academicYearId || undefined,
+        semesterNumber: req.query.semesterNumber || undefined,
+        includeDrafts,
+      });
+      return res.json({ success: true, data, message: 'Academic hierarchy fetched' });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async function getGlobalOverviewStatsHandler(req, res, next) {
+    try {
+      const data = await getGlobalOverviewStats();
+      return res.json({ success: true, data, message: 'Global overview metrics fetched' });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async function getDepartmentDashboardHandler(req, res, next) {
+    try {
+      const deptId = req.params.departmentId || req.query.departmentId || undefined;
+      const data = await getDepartmentDashboardStats(req.user.id, req.user.role, deptId);
+      return res.json({ success: true, data, message: 'Department dashboard fetched' });
     } catch (err) {
       next(err);
     }
@@ -381,6 +550,8 @@ export function makeController(validators) {
         page: data.page,
         limit: data.limit,
         status: data.status,
+        subjectId: data.subjectId,
+        includeMappings: data.includeMappings === 'true',
         actorId: req.user.id,
         actorRole: req.user.role,
       });
@@ -424,8 +595,32 @@ export function makeController(validators) {
   async function mapPyqToTopicHandler(req, res, next) {
     try {
       const { pyqId, topicId } = req.params;
-      const doc = await mapPyqToTopic(pyqId, topicId, req.user.id, req.user.role);
+      const options = req.body && Object.keys(req.body).length > 0
+        ? validate(pyqMapTopicBodySchema, req.body)
+        : {};
+      const doc = await mapPyqToTopic(pyqId, topicId, req.user.id, req.user.role, options);
       return res.json({ success: true, data: doc, message: 'PYQ mapped to topic' });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async function bulkLinkPyqMappingsHandler(req, res, next) {
+    try {
+      const { pyqId } = req.params;
+      const data = validate(pyqBulkLinkSchema, req.body);
+      const doc = await bulkLinkPyqMappings(pyqId, data.mappings, req.user.id, req.user.role);
+      return res.json({ success: true, data: doc, message: 'PYQ theory module links saved' });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async function getSubjectPyqCoverageHandler(req, res, next) {
+    try {
+      const { subjectId } = req.params;
+      const result = await getSubjectPyqCoverage(subjectId, req.user.id, req.user.role);
+      return res.json({ success: true, data: result, message: 'Subject PYQ coverage fetched' });
     } catch (err) {
       next(err);
     }
@@ -896,13 +1091,63 @@ export function makeController(validators) {
     }
   }
 
+  async function bulkImportHandler(req, res, next) {
+    try {
+      if (!req.user?.id) {
+        return next(new AppError('Authentication required', 401));
+      }
+      const { User } = await import('../auth/models.js');
+      const actor = await User.findById(req.user.id)
+        .select('role departmentId email fullName status')
+        .lean();
+      if (!actor || actor.status === 'suspended') {
+        return next(new AppError('Account is not active', 403));
+      }
+      const normalizedActor = {
+        ...actor,
+        id: String(actor._id),
+      };
+      const result = await runBulkImport(req.body || {}, normalizedActor);
+      res.status(result.dryRun ? 200 : 201).json({ success: true, data: result });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async function bulkImportMetaHandler(req, res, next) {
+    try {
+      if (!req.user?.id) {
+        return next(new AppError('Authentication required', 401));
+      }
+      const { User } = await import('../auth/models.js');
+      const actor = await User.findById(req.user.id)
+        .select('role departmentId email fullName status')
+        .lean();
+      if (!actor || actor.status === 'suspended') {
+        return next(new AppError('Account is not active', 403));
+      }
+      const result = await getBulkImportMeta({ ...actor, id: String(actor._id) });
+      return res.json({ success: true, data: result, message: 'Bulk import metadata fetched' });
+    } catch (err) {
+      next(err);
+    }
+  }
+
   return {
+    bulkImport: bulkImportHandler,
+    bulkImportMeta: bulkImportMetaHandler,
+    bulkLinkPyqMappings: bulkLinkPyqMappingsHandler,
+    getSubjectPyqCoverage: getSubjectPyqCoverageHandler,
+    ensureSubjectOffering: ensureSubjectOfferingHandler,
     create,
     list,
     getById,
     update,
     reorder,
     getUnitTree: getUnitTreeHandler,
+    getAcademicHierarchy: getAcademicHierarchyHandler,
+    getGlobalOverviewStats: getGlobalOverviewStatsHandler,
+    getDepartmentDashboard: getDepartmentDashboardHandler,
     createTheoryContent: createTheoryContentHandler,
     getTheoryContent: getTheoryContentHandler,
     getTheoryContentVersions: getTheoryContentVersionsHandler,

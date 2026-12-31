@@ -1,6 +1,6 @@
 import express from 'express';
 import { AppError } from '../../shared/errors/AppError.js';
-import { requireRead, requireWrite } from './policies.js';
+import { requireRead, requireWrite, requireRole } from './policies.js';
 import { optionalAuth } from '../auth/policies.js';
 
 export function makeRoutes(controller) {
@@ -27,6 +27,41 @@ export function makeRoutes(controller) {
     next();
   });
 
+  // Public dynamic academic hierarchy (published-only unless privileged & includeDrafts=true)
+  router.get('/hierarchy', controller.getAcademicHierarchy);
+
+  // Admin overview and department-scoped dashboard stats
+  router.get(
+    '/admin/overview',
+    requireRole(['super_admin']),
+    controller.getGlobalOverviewStats
+  );
+  router.get(
+    '/admin/department-dashboard',
+    requireWrite,
+    controller.getDepartmentDashboard
+  );
+  router.get(
+    '/admin/departments/:departmentId/stats',
+    requireWrite,
+    controller.getDepartmentDashboard
+  );
+  router.get(
+    '/admin/import/meta',
+    requireWrite,
+    controller.bulkImportMeta
+  );
+  router.post(
+    '/admin/import',
+    requireWrite,
+    controller.bulkImport
+  );
+  router.post(
+    '/subjects/:subjectId/offering',
+    requireWrite,
+    controller.ensureSubjectOffering
+  );
+
   // Unit tree route (special: no modelName param)
   router.get('/units/tree/:subjectOfferingId', requireRead, controller.getUnitTree);
 
@@ -37,6 +72,8 @@ export function makeRoutes(controller) {
       'Programme',
       'Discipline',
       'AcademicBatch',
+      'AcademicYear',
+      'Semester',
       'CurriculumVersion',
       'Subject',
       'SubjectOffering',
@@ -100,6 +137,7 @@ export function makeRoutes(controller) {
   router.patch('/pyq-mappings/:id', requireWrite, controller.updatePyqTopicMapping);
   router.post('/pyq-mappings/:id/archive', requireWrite, controller.archivePyqTopicMapping);
   router.delete('/pyq-mappings/:id', requireWrite, controller.deletePyqTopicMapping);
+  router.post('/pyqs/:pyqId/mappings/bulk', requireWrite, controller.bulkLinkPyqMappings);
   router.get('/pyqs/:pyqId/mappings', requireRead, controller.getMappingsForPyq);
   router.get('/topics/:topicId/mappings', requireRead, controller.getMappingsForTopic);
 
@@ -117,6 +155,7 @@ export function makeRoutes(controller) {
   router.get('/chapters/:chapterId/pyqs', requireRead, controller.getPyqsByChapter);
   router.get('/units/:unitId/pyqs', requireRead, controller.getPyqsByUnit);
   router.get('/subjects/:subjectId/pyqs', requireRead, controller.getPyqsBySubject);
+  router.get('/subjects/:subjectId/pyq-coverage', requireWrite, controller.getSubjectPyqCoverage);
 
   // File upload routes (must be before generic model routes to avoid :modelName capture)
   router.post('/uploads/initiate', requireWrite, controller.initiateUpload);

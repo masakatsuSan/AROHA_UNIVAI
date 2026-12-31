@@ -1,13 +1,25 @@
 import { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+import { ArrowRight, Bookmark, Search } from 'lucide-react';
 import { api } from '../api.js';
+import { guestApi } from '../lib/guestCatalogue.js';
+import { useAuth } from '../contexts/AuthContext.jsx';
+
+function difficultyStyle(difficulty) {
+  if (difficulty === 'easy') return 'bg-[#EBF2FF] text-[#2563EB]';
+  if (difficulty === 'medium') return 'bg-[#F8FAFF] text-[#475569] border border-[#CBD5E1]';
+  if (difficulty === 'hard') return 'bg-[#0A1628] text-white';
+  return 'bg-[#F8FAFF] text-[#475569]';
+}
 
 export function PyqLibraryPage() {
+  const { user } = useAuth();
   const [pyqs, setPyqs] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
+  const [expandedId, setExpandedId] = useState(null);
+  const [bookmarkMsg, setBookmarkMsg] = useState('');
   const [filters, setFilters] = useState({
     q: '',
     contentType: 'pyq',
@@ -22,7 +34,8 @@ export function PyqLibraryPage() {
     let mounted = true;
     async function loadSubjects() {
       try {
-        const res = await api.listApplicableSubjectOfferings();
+        const client = user ? api : guestApi;
+        const res = await client.listApplicableSubjectOfferings();
         if (!mounted) return;
         setSubjects(res.data?.items || []);
       } catch (err) {
@@ -31,24 +44,36 @@ export function PyqLibraryPage() {
     }
     loadSubjects();
     return () => { mounted = false; };
-  }, []);
+  }, [user]);
 
   useEffect(() => {
+    const trimmedQ = filters.q.trim();
+    if (user && !trimmedQ) {
+      setPyqs([]);
+      setTotal(0);
+      setError(null);
+      setLoading(false);
+      return;
+    }
+
     let mounted = true;
     async function load() {
       try {
         setLoading(true);
+        setError(null);
         const params = {
-          q: filters.q,
-          contentType: filters.contentType,
-          subjectOfferingId: filters.subjectOfferingId,
-          year: filters.year,
-          marks: filters.marks,
-          difficulty: filters.difficulty,
+          q: trimmedQ,
+          contentType: filters.contentType || 'pyq',
           page,
           limit: 20,
         };
-        const res = await api.searchPyqs(params);
+        if (filters.subjectOfferingId) params.subjectOfferingId = filters.subjectOfferingId;
+        if (filters.year) params.year = filters.year;
+        if (filters.marks) params.marks = filters.marks;
+        if (filters.difficulty) params.difficulty = filters.difficulty;
+
+        const client = user ? api : guestApi;
+        const res = await client.searchPyqs(params);
         if (!mounted) return;
         setPyqs(res.data?.items || []);
         setTotal(res.data?.total || 0);
@@ -60,15 +85,10 @@ export function PyqLibraryPage() {
     }
     load();
     return () => { mounted = false; };
-  }, [filters, page]);
+  }, [filters, page, user]);
 
   const handleFilterChange = (key, value) => {
-    setFilters(prev => ({ ...prev, [key]: value }));
-    setPage(1);
-  };
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
+    setFilters((prev) => ({ ...prev, [key]: value }));
     setPage(1);
   };
 
@@ -84,208 +104,255 @@ export function PyqLibraryPage() {
     setPage(1);
   };
 
-  const hasActiveFilters = Object.values(filters).some(v => v && v !== 'pyq');
+  const handleBookmark = async (pyqId) => {
+    try {
+      const client = user ? api : guestApi;
+      await client.addBookmark({ entityType: 'pyq', entityId: pyqId });
+      setBookmarkMsg('Question bookmarked.');
+      setTimeout(() => setBookmarkMsg(''), 3000);
+    } catch (err) {
+      setBookmarkMsg(err.message || 'Could not bookmark question.');
+      setTimeout(() => setBookmarkMsg(''), 3000);
+    }
+  };
 
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center py-24">
-        <p className="text-gray-600">Loading PYQs...</p>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="p-8 bg-white border border-gray-200 rounded-lg text-center">
-        <p className="text-red-600 mb-2">Could not load PYQs</p>
-        <p className="text-sm text-gray-600">{error}</p>
-      </div>
-    );
-  }
+  const hasActiveFilters = Object.values(filters).some((v) => v && v !== 'pyq');
+  const hasQuery = !user || filters.q.trim().length > 0;
 
   return (
-    <div className="space-y-6">
-      <section aria-labelledby="heading-pyq-library">
-        <h2 id="heading-pyq-library" className="text-2xl font-semibold text-gray-900">
-          PYQ Library
+    <div className="space-y-10">
+      <section aria-labelledby="heading-pyq-library" className="border-b border-[#E2ECFF] pb-8">
+        <p className="aroha-eyebrow">PYQ Practice Bank</p>
+        <h2 id="heading-pyq-library" className="aroha-heading mt-3 text-3xl sm:text-4xl">
+          Previous-Year Questions
         </h2>
-        <p className="mt-1 text-gray-600">
-          Search and browse previous-year questions across your subjects.
+        <p className="mt-3 max-w-xl text-base text-[#475569]">
+          Search and filter topic-linked MAKAUT questions by subject, year, marks, and difficulty.
         </p>
       </section>
 
-      <form onSubmit={handleSubmit} className="bg-white border border-gray-200 rounded-lg p-6 space-y-4">
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="sm:col-span-2">
-            <label className="block text-sm font-medium text-gray-700 mb-1">Search Questions</label>
-            <input
-              type="text"
-              value={filters.q}
-              onChange={(e) => handleFilterChange('q', e.target.value)}
-              placeholder="Search question text..."
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Subject</label>
-            <select
-              value={filters.subjectOfferingId}
-              onChange={(e) => handleFilterChange('subjectOfferingId', e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            >
-              <option value="">All Subjects</option>
-              {subjects.map((s) => (
-                <option key={s._id} value={s._id}>
-                  {s.subjectId?.title || 'Subject'} {s.semesterNumber ? `(Sem ${s.semesterNumber})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Year</label>
-            <input
-              type="number"
-              value={filters.year}
-              onChange={(e) => handleFilterChange('year', e.target.value)}
-              placeholder="e.g., 2023"
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            />
-          </div>
+      {/* Filter Bar */}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          setPage(1);
+        }}
+        className="aroha-card-sm space-y-5 p-6"
+      >
+        <div className="relative">
+          <Search
+            className="pointer-events-none absolute left-4 top-1/2 h-4 w-4 -translate-y-1/2 text-[#94A3B8]"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <label htmlFor="pyq-search" className="sr-only">
+            Search Questions
+          </label>
+          <input
+            id="pyq-search"
+            type="text"
+            value={filters.q}
+            onChange={(e) => handleFilterChange('q', e.target.value)}
+            placeholder="Search by concept or keyword (e.g., Laplace, Routh, K-map)..."
+            className="aroha-input pl-11"
+          />
         </div>
-        <div className="grid gap-4 sm:grid-cols-3">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Marks</label>
-            <select
-              value={filters.marks}
-              onChange={(e) => handleFilterChange('marks', e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:outline-none"
+
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="sr-only" htmlFor="pyq-subject">Subject</label>
+          <select
+            id="pyq-subject"
+            value={filters.subjectOfferingId}
+            onChange={(e) => handleFilterChange('subjectOfferingId', e.target.value)}
+            className="rounded-full border border-[#E2ECFF] bg-[#F8FAFF] px-4 py-2 text-xs font-medium text-[#0A1628] focus:border-[#2563EB] focus:outline-none"
+          >
+            <option value="">All Subjects</option>
+            {subjects.map((s) => (
+              <option key={s._id} value={s._id}>
+                {s.subjectId?.title || 'Subject'}
+              </option>
+            ))}
+          </select>
+
+          <label className="sr-only" htmlFor="pyq-year">Year</label>
+          <select
+            id="pyq-year"
+            value={filters.year}
+            onChange={(e) => handleFilterChange('year', e.target.value)}
+            className="rounded-full border border-[#E2ECFF] bg-[#F8FAFF] px-4 py-2 text-xs font-medium text-[#0A1628] focus:border-[#2563EB] focus:outline-none tabular-nums"
+          >
+            <option value="">All Years</option>
+            <option value="2024">2024</option>
+            <option value="2023">2023</option>
+            <option value="2022">2022</option>
+            <option value="2021">2021</option>
+          </select>
+
+          <label className="sr-only" htmlFor="pyq-marks">Marks</label>
+          <select
+            id="pyq-marks"
+            value={filters.marks}
+            onChange={(e) => handleFilterChange('marks', e.target.value)}
+            className="rounded-full border border-[#E2ECFF] bg-[#F8FAFF] px-4 py-2 text-xs font-medium text-[#0A1628] focus:border-[#2563EB] focus:outline-none tabular-nums"
+          >
+            <option value="">All Marks</option>
+            <option value="2">2 Marks</option>
+            <option value="5">5 Marks</option>
+            <option value="10">10 Marks</option>
+            <option value="15">15 Marks</option>
+          </select>
+
+          <label className="sr-only" htmlFor="pyq-difficulty">Difficulty</label>
+          <select
+            id="pyq-difficulty"
+            value={filters.difficulty}
+            onChange={(e) => handleFilterChange('difficulty', e.target.value)}
+            className="rounded-full border border-[#E2ECFF] bg-[#F8FAFF] px-4 py-2 text-xs font-medium text-[#0A1628] focus:border-[#2563EB] focus:outline-none"
+          >
+            <option value="">All Difficulty</option>
+            <option value="easy">Easy</option>
+            <option value="medium">Medium</option>
+            <option value="hard">Hard</option>
+          </select>
+
+          {hasActiveFilters && (
+            <button
+              type="button"
+              onClick={handleClearFilters}
+              className="ml-auto text-xs font-medium text-[#2563EB] hover:text-[#1D4ED8]"
             >
-              <option value="">All Marks</option>
-              <option value="1">1 Mark</option>
-              <option value="2">2 Marks</option>
-              <option value="5">5 Marks</option>
-              <option value="10">10 Marks</option>
-              <option value="15">15 Marks</option>
-            </select>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Difficulty</label>
-            <select
-              value={filters.difficulty}
-              onChange={(e) => handleFilterChange('difficulty', e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-md focus:ring-2 focus:ring-blue-500 focus:outline-none"
-            >
-              <option value="">All Difficulties</option>
-              <option value="easy">Easy</option>
-              <option value="medium">Medium</option>
-              <option value="hard">Hard</option>
-            </select>
-          </div>
-          <div className="flex items-end">
-            {hasActiveFilters && (
-              <button
-                type="button"
-                onClick={handleClearFilters}
-                className="w-full px-4 py-2 text-sm text-gray-700 border border-gray-300 rounded-md hover:bg-gray-100"
-              >
-                Clear Filters
-              </button>
-            )}
-          </div>
+              Clear filters
+            </button>
+          )}
         </div>
       </form>
 
-      <div className="flex items-center justify-between">
-        <h3 className="text-lg font-semibold text-gray-900">
-          Results ({total})
-        </h3>
-        {hasActiveFilters && (
-          <span className="text-sm text-blue-600">Filters active</span>
-        )}
-      </div>
+      {bookmarkMsg && (
+        <div role="status" className="rounded-xl border border-[#E2ECFF] bg-[#EBF2FF] px-4 py-2.5 text-sm font-medium text-[#2563EB]">
+          {bookmarkMsg}
+        </div>
+      )}
 
-      {pyqs.length === 0 ? (
-        <div className="p-12 bg-white border border-gray-200 rounded-lg text-center">
-          <p className="text-gray-700 font-medium text-lg mb-2">No PYQs found</p>
-          <p className="text-sm text-gray-600 mb-6">
-            {hasActiveFilters
-              ? 'Try adjusting your filters or search terms.'
-              : 'No previous-year questions are available for your subjects yet.'}
+      {loading ? (
+        <div className="flex items-center justify-center py-16">
+          <p className="text-sm text-[#475569]">Searching PYQs...</p>
+        </div>
+      ) : error ? (
+        <div className="aroha-card-sm p-8 text-center">
+          <p className="font-medium text-[#0A1628]">Could not load PYQs</p>
+          <p className="mt-2 text-sm text-[#475569]">{error}</p>
+        </div>
+      ) : !hasQuery ? (
+        <div className="aroha-card-sm p-12 text-center">
+          <p className="font-medium text-[#0A1628]">Enter a search term to find PYQs</p>
+          <p className="mt-2 text-sm text-[#475569]">
+            Search verified previous-year questions by keyword, then refine by subject, year, marks, or difficulty.
           </p>
         </div>
       ) : (
-        <>
-          <div className="space-y-4">
-            {pyqs.map((pyq) => (
-              <Link
-                key={pyq._id}
-                to={`/app/pyqs/${pyq._id}`}
-                className="block p-5 bg-white border border-gray-200 rounded-lg hover:border-blue-400 hover:shadow-sm transition"
-              >
-                <div className="flex items-start justify-between gap-4">
-                  <div className="flex-1 min-w-0">
-                    <p className="font-medium text-gray-900 mb-2 line-clamp-3">
-                      {pyq.questionText}
-                    </p>
-                    <div className="flex flex-wrap items-center gap-2 text-sm">
-                      <span className="text-gray-500 bg-gray-100 px-2 py-1 rounded">
-                        {pyq.year || 'Year unknown'}
+        <div className="space-y-5">
+          <div className="flex items-center justify-between">
+            <p className="aroha-eyebrow tabular-nums">Results · {total}</p>
+            {hasActiveFilters && (
+              <span className="text-xs font-medium text-[#2563EB]">Filters active</span>
+            )}
+          </div>
+
+          {pyqs.length === 0 ? (
+            <div className="aroha-card-sm p-12 text-center">
+              <p className="font-medium text-[#0A1628]">No PYQs found</p>
+              <p className="mt-2 text-sm text-[#475569]">
+                Try adjusting your filters or search terms.
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {pyqs.map((pyq) => {
+                const id = pyq._id || pyq.id;
+                const isExpanded = expandedId === id;
+                return (
+                  <article key={id} className="aroha-card-sm p-6 sm:p-7">
+                    <div className="mb-4 flex flex-wrap items-center gap-2 text-xs font-medium tabular-nums">
+                      <span className="rounded-full bg-[#EBF2FF] px-3 py-1 text-[#2563EB]">
+                        MAKAUT · {pyq.year || 'Unknown'}
                       </span>
                       {pyq.session && (
-                        <span className="text-gray-500 bg-gray-100 px-2 py-1 rounded">
+                        <span className="rounded-full border border-[#E2ECFF] bg-[#F8FAFF] px-3 py-1 text-[#475569]">
                           {pyq.session}
                         </span>
                       )}
-                      <span className="text-gray-500 bg-gray-100 px-2 py-1 rounded font-mono">
-                        {pyq.marks} marks
-                      </span>
-                      <span className={`px-2 py-1 rounded font-mono text-xs ${
-                        pyq.difficulty === 'easy' ? 'bg-green-100 text-green-700' :
-                        pyq.difficulty === 'medium' ? 'bg-yellow-100 text-yellow-700' :
-                        'bg-red-100 text-red-700'
-                      }`}>
-                        {pyq.difficulty || 'N/A'}
-                      </span>
-                      {pyq.subjectId && (
-                        <span className="text-gray-500 bg-gray-100 px-2 py-1 rounded text-xs">
-                          {pyq.subjectId?.title || 'Subject'}
+                      {pyq.marks != null && (
+                        <span className="rounded-full border border-[#E2ECFF] bg-[#F8FAFF] px-3 py-1 text-[#475569]">
+                          {pyq.marks} marks
                         </span>
                       )}
-                      {pyq.topicMappings && pyq.topicMappings.length > 0 && (
-                        <span className="text-gray-500 bg-gray-100 px-2 py-1 rounded text-xs">
-                          {pyq.topicMappings.length} topic(s)
+                      {pyq.difficulty && (
+                        <span className={`rounded-full px-3 py-1 capitalize ${difficultyStyle(pyq.difficulty)}`}>
+                          {pyq.difficulty}
                         </span>
                       )}
                     </div>
-                  </div>
-                  <span className="text-gray-400 ml-4">→</span>
-                </div>
-              </Link>
-            ))}
-          </div>
 
-          {total > page * 20 && (
-            <div className="flex justify-center gap-2">
+                    <p className="text-[15px] leading-relaxed text-[#0A1628] whitespace-pre-wrap">
+                      {pyq.questionText}
+                    </p>
+
+                    <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-[#E2ECFF] pt-5">
+                      <button
+                        type="button"
+                        onClick={() => handleBookmark(id)}
+                        className="aroha-btn-secondary py-2"
+                      >
+                        <Bookmark className="h-4 w-4 text-[#475569]" strokeWidth={1.75} aria-hidden="true" />
+                        <span>Bookmark</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setExpandedId(isExpanded ? null : id)}
+                        className="aroha-btn-primary py-2"
+                        aria-expanded={isExpanded}
+                      >
+                        <span>{isExpanded ? 'Hide Solution' : 'Show Solution'}</span>
+                        <ArrowRight className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="mt-5 rounded-xl border border-[#E2ECFF] bg-[#F4F7FF] p-5">
+                        <p className="aroha-eyebrow mb-2">Solution</p>
+                        <p className="text-sm leading-relaxed text-[#0A1628] whitespace-pre-wrap">
+                          {pyq.solution || 'No verified solution published yet.'}
+                        </p>
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          )}
+
+          {total > 20 && (
+            <div className="flex items-center justify-center gap-3 pt-4">
               <button
-                onClick={() => setPage(p => Math.max(1, p - 1))}
+                type="button"
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
                 disabled={page === 1}
-                className="px-4 py-2 text-sm rounded-md border border-gray-300 text-gray-700 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed"
+                className="aroha-btn-secondary py-2"
               >
                 Previous
               </button>
-              <span className="flex items-center px-4 text-sm text-gray-600">
-                Page {page}
-              </span>
+              <span className="text-xs font-medium text-[#475569] tabular-nums">Page {page}</span>
               <button
-                onClick={() => setPage(p => p + 1)}
+                type="button"
+                onClick={() => setPage((p) => p + 1)}
                 disabled={page * 20 >= total}
-                className="px-4 py-2 text-sm rounded-md border border-gray-300 text-gray-700 hover:bg-gray-100 disabled:opacity-40 disabled:cursor-not-allowed"
+                className="aroha-btn-secondary py-2"
               >
                 Next
               </button>
             </div>
           )}
-        </>
+        </div>
       )}
     </div>
   );

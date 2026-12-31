@@ -25,6 +25,7 @@ const ANALYTIC_EVENTS = new Set([
   'session_started',
   'session_ended',
   'topic_engagement_recorded',
+  'route_changed',
 ]);
 
 const analyticsEventSchema = new mongoose.Schema(

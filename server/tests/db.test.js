@@ -23,16 +23,22 @@ afterEach(() => {
 
 describe('connectDB', () => {
   it('calls mongoose.connect with the URI and options', async () => {
-    await connectDB('mongodb://localhost:27017/test');
-    expect(mongoose.connect).toHaveBeenCalledWith(
-      'mongodb://localhost:27017/test',
-      expect.objectContaining({
-        autoIndex: false,
-        serverSelectionTimeoutMS: 5000,
-        maxPoolSize: 10,
-        minPoolSize: 2,
-      })
-    );
+    const originalEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'test';
+    try {
+      await connectDB('mongodb://localhost:27017/test');
+      expect(mongoose.connect).toHaveBeenCalledWith(
+        'mongodb://localhost:27017/test',
+        expect.objectContaining({
+          autoIndex: false,
+          serverSelectionTimeoutMS: 5000,
+          maxPoolSize: 10,
+          minPoolSize: 2,
+        })
+      );
+    } finally {
+      process.env.NODE_ENV = originalEnv;
+    }
   });
 
   it('sets autoIndex true in development', async () => {

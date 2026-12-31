@@ -32,6 +32,15 @@ function createAuditLogEntry({
   return log.save().then((saved) => saved.toSafeObject());
 }
 
+function sanitizeUserObject(user) {
+  if (!user) return null;
+  const copy = { ...user };
+  delete copy.passwordHash;
+  delete copy.emailVerificationToken;
+  delete copy.passwordResetToken;
+  return copy;
+}
+
 export async function recordStudent360Access({
   actorId,
   targetStudentId,
@@ -82,7 +91,7 @@ export async function recordStudent360Access({
 
   return {
     access: access.toSafeObject(),
-    student: targetStudent.toSafeObject(),
+    student: sanitizeUserObject(targetStudent),
     profile,
     progress: progressList,
     recentEvents,

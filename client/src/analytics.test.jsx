@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { analytics } from './analytics.js';
+import { setAccessToken } from './api.js';
 
 const originalFetch = global.fetch;
 
 beforeEach(() => {
   vi.restoreAllMocks();
   global.fetch = originalFetch;
+  setAccessToken('test-access-token');
   // Reset analytics module singleton state by re-importing is not possible here;
   // instead clear interval/endSession between tests where needed.
   analytics.endSession();
@@ -14,6 +16,7 @@ beforeEach(() => {
 afterEach(() => {
   global.fetch = originalFetch;
   analytics.endSession();
+  setAccessToken(null);
 });
 
 describe('analytics client', () => {

@@ -7,7 +7,6 @@ import {
 } from '../academic-catalogue/models.js';
 import { AnalyticsEvent } from '../analytics/models.js';
 import { User, AdminAssignment, AuditLog } from '../auth/models.js';
-import { AppError } from '../../shared/errors/AppError.js';
 
 function requireSuperAdminOrScope(user, subjectId) {
   if (user.role === 'super_admin') return;
@@ -56,17 +55,11 @@ export async function getMissingTheoryTopics({
   if (subjectId) topicQuery.subjectId = subjectId;
   if (subjectOfferingId) topicQuery.subjectOfferingId = subjectOfferingId;
 
-  const skip = (page - 1) * limit;
-  const [topics, total] = await Promise.all([
-    Topic.find(topicQuery)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .lean(),
-    Topic.countDocuments(topicQuery),
-  ]);
+  const allTopics = await Topic.find(topicQuery)
+    .sort({ createdAt: -1 })
+    .lean();
 
-  const topicIds = topics.map((t) => t._id);
+  const topicIds = allTopics.map((t) => t._id);
   const publishedTheory = await TheoryContent.distinct('topicId', {
     topicId: { $in: topicIds },
     status: 'published',
@@ -74,7 +67,7 @@ export async function getMissingTheoryTopics({
 
   const publishedTopicIds = new Set(publishedTheory.map(String));
 
-  const items = topics
+  const missing = allTopics
     .filter((t) => !publishedTopicIds.has(String(t._id)))
     .map((t) => ({
       topicId: t._id,
@@ -86,12 +79,15 @@ export async function getMissingTheoryTopics({
       reason: 'missing_published_theory',
     }));
 
+  const skip = (page - 1) * limit;
+  const items = missing.slice(skip, skip + limit);
+
   return {
     items,
-    total: items.length,
+    total: missing.length,
     page,
     limit,
-    pages: Math.ceil(items.length / limit),
+    pages: Math.ceil(missing.length / limit),
   };
 }
 
@@ -111,17 +107,11 @@ export async function getTopicsWithoutPyqs({
   if (subjectId) topicQuery.subjectId = subjectId;
   if (subjectOfferingId) topicQuery.subjectOfferingId = subjectOfferingId;
 
-  const skip = (page - 1) * limit;
-  const [topics, total] = await Promise.all([
-    Topic.find(topicQuery)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .lean(),
-    Topic.countDocuments(topicQuery),
-  ]);
+  const allTopics = await Topic.find(topicQuery)
+    .sort({ createdAt: -1 })
+    .lean();
 
-  const topicIds = topics.map((t) => t._id);
+  const topicIds = allTopics.map((t) => t._id);
   const mappedTopics = await PYQTopicMapping.distinct('topicId', {
     topicId: { $in: topicIds },
     status: 'verified',
@@ -129,7 +119,7 @@ export async function getTopicsWithoutPyqs({
 
   const mappedTopicIds = new Set(mappedTopics.map(String));
 
-  const items = topics
+  const missing = allTopics
     .filter((t) => !mappedTopicIds.has(String(t._id)))
     .map((t) => ({
       topicId: t._id,
@@ -141,12 +131,15 @@ export async function getTopicsWithoutPyqs({
       reason: 'missing_verified_pyq',
     }));
 
+  const skip = (page - 1) * limit;
+  const items = missing.slice(skip, skip + limit);
+
   return {
     items,
-    total: items.length,
+    total: missing.length,
     page,
     limit,
-    pages: Math.ceil(items.length / limit),
+    pages: Math.ceil(missing.length / limit),
   };
 }
 
@@ -360,14 +353,19 @@ export async function getGapSummary({
     await assertOperatorScope(actor.id, subjectId);
   }
 
+  const includeGlobal = !actor || actor.role === 'super_admin';
   const [missingTheory, missingPyq, unverifiedPyq, brokenMapping, noResultSearch, contentFeedback] =
     await Promise.all([
-      getMissingTheoryTopics({ subjectId, subjectOfferingId, page: 1, limit: 5 }),
-      getTopicsWithoutPyqs({ subjectId, subjectOfferingId, page: 1, limit: 5 }),
-      getUnverifiedPyqs({ subjectId, page: 1, limit: 5 }),
-      getBrokenMappings({ subjectId, page: 1, limit: 5 }),
-      getNoResultSearches({ limit: 5 }),
-      getContentFeedback({ page: 1, limit: 5 }),
+      getMissingTheoryTopics({ subjectId, subjectOfferingId, page: 1, limit: 5, actor }),
+      getTopicsWithoutPyqs({ subjectId, subjectOfferingId, page: 1, limit: 5, actor }),
+      getUnverifiedPyqs({ subjectId, page: 1, limit: 5, actor }),
+      getBrokenMappings({ subjectId, page: 1, limit: 5, actor }),
+      includeGlobal
+        ? getNoResultSearches({ limit: 5, actor })
+        : Promise.resolve({ items: [], total: 0, limit: 5 }),
+      includeGlobal
+        ? getContentFeedback({ page: 1, limit: 5, actor })
+        : Promise.resolve({ items: [], total: 0, page: 1, limit: 5, pages: 0 }),
     ]);
 
   return {

@@ -10,7 +10,7 @@ const availabilityScopeEnum = z.enum([
   'programme_branch_batch',
 ]);
 const applicabilityStatusEnum = z.enum(['verified', 'pending', 'retired']);
-const disciplineScopes = z.array(z.enum(['COMMON', 'EE', 'ECE', 'CSE']));
+const disciplineScopes = z.array(z.string().trim().min(1).max(32).toUpperCase());
 
 const baseFields = {
   createdBy: mongoId.optional(),
@@ -49,6 +49,28 @@ export const disciplineCreateSchema = z.object({
   code: z.string().trim().min(1, 'Discipline code is required').toUpperCase(),
   slug: z.string().trim().min(1, 'Discipline slug is required').toLowerCase(),
   scope: scopeEnum,
+  description: z.string().trim().optional().nullable(),
+  status: statusAcademic.default('draft'),
+  ...baseFields,
+});
+
+export const academicYearCreateSchema = z.object({
+  institutionId: mongoId,
+  programmeId: mongoId.optional().nullable(),
+  label: z.string().trim().min(1, 'Academic year label is required'),
+  yearNumber: z.number().int().min(1).max(10),
+  semesterNumbers: z.array(z.number().int().min(1).max(16)).default([]),
+  displayOrder: z.number().int().min(0).default(0),
+  status: statusAcademic.default('draft'),
+  ...baseFields,
+});
+
+export const semesterCreateSchema = z.object({
+  institutionId: mongoId,
+  programmeId: mongoId.optional().nullable(),
+  academicYearId: mongoId.optional().nullable(),
+  semesterNumber: z.number().int().min(1).max(16),
+  label: z.string().trim().min(1, 'Semester label is required'),
   status: statusAcademic.default('draft'),
   ...baseFields,
 });
@@ -81,6 +103,12 @@ export const subjectCreateSchema = z.object({
   title: z.string().trim().min(1, 'Subject title is required'),
   slug: z.string().trim().min(1, 'Subject slug is required').toLowerCase(),
   disciplineScopes: disciplineScopes.default(['COMMON']),
+  programmeId: mongoId.optional().nullable(),
+  disciplineId: mongoId.optional().nullable(),
+  academicYearId: mongoId.optional().nullable(),
+  semesterNumber: z.number().int().min(1).max(16).optional().nullable(),
+  curriculumVersionId: mongoId.optional().nullable(),
+  assignedAdminId: mongoId.optional().nullable(),
   description: z.string().trim().optional().nullable(),
   status: statusAcademic.default('draft'),
   ...baseFields,
@@ -94,7 +122,8 @@ export const subjectOfferingCreateSchema = z.object({
   collegeIds: z.array(mongoId).default([]),
   academicBatchIds: z.array(mongoId).default([]),
   curriculumVersionId: mongoId.optional().nullable(),
-  semesterNumber: z.number().int().min(1).max(12).optional(),
+  academicYearId: mongoId.optional().nullable(),
+  semesterNumber: z.number().int().min(1).max(16).optional(),
   courseCode: z.string().trim().optional().nullable(),
   credits: z.number().int().min(0).optional(),
   availabilityScope: availabilityScopeEnum,
@@ -155,6 +184,14 @@ const blockTypeEnum = z.enum([
   'mistake',
   'examRelevance',
   'revision',
+  'heading',
+  'paragraph',
+  'richText',
+  'table',
+  'code',
+  'quickRecall',
+  'relatedTopic',
+  'pyqRef',
 ]);
 
 // Block content schema with XSS protection
@@ -209,6 +246,14 @@ const pyqOptionSchema = z.object({
 });
 
 export const pyqCreateSchema = z.object({
+  subjectId: mongoId.optional().nullable(),
+  universityId: mongoId.optional().nullable(),
+  departmentId: mongoId.optional().nullable(),
+  curriculumVersionId: mongoId.optional().nullable(),
+  semesterNumber: z.number().int().min(1).max(16).optional().nullable(),
+  unitId: mongoId.optional().nullable(),
+  chapterId: mongoId.optional().nullable(),
+  questionType: z.enum(['mcq', 'short', 'long', 'numerical', 'derivation', 'programming']).optional().default('short'),
   questionText: z.string().trim().min(1, 'Question text is required'),
   parts: z.array(pyqPartSchema).optional().default([]),
   options: z.array(pyqOptionSchema).optional().default([]),
@@ -218,6 +263,7 @@ export const pyqCreateSchema = z.object({
   sourceLocator: z.string().trim().optional().nullable(),
   figureRefs: z.array(z.string().trim()).default([]),
   solution: z.string().trim().optional().nullable(),
+  explanation: z.string().trim().optional().nullable(),
   verificationState: z.enum(['verified', 'pending', 'retired']).default('pending'),
   status: statusAcademic.default('draft'),
   ...baseFields,
@@ -251,6 +297,14 @@ export const pyqCreateSchema = z.object({
 });
 
 export const pyqUpdateSchema = z.object({
+  subjectId: mongoId.optional().nullable(),
+  universityId: mongoId.optional().nullable(),
+  departmentId: mongoId.optional().nullable(),
+  curriculumVersionId: mongoId.optional().nullable(),
+  semesterNumber: z.number().int().min(1).max(16).optional().nullable(),
+  unitId: mongoId.optional().nullable(),
+  chapterId: mongoId.optional().nullable(),
+  questionType: z.enum(['mcq', 'short', 'long', 'numerical', 'derivation', 'programming']).optional(),
   questionText: z.string().trim().min(1).optional(),
   parts: z.array(pyqPartSchema).optional(),
   options: z.array(pyqOptionSchema).optional(),
@@ -260,6 +314,7 @@ export const pyqUpdateSchema = z.object({
   sourceLocator: z.string().trim().optional().nullable(),
   figureRefs: z.array(z.string().trim()).optional(),
   solution: z.string().trim().optional().nullable(),
+  explanation: z.string().trim().optional().nullable(),
   verificationState: z.enum(['verified', 'pending', 'retired']).optional(),
   status: statusAcademic.optional(),
   ...baseFields,
@@ -299,15 +354,70 @@ export const pyqMappingSchema = z.object({
   topicId: mongoId,
 });
 
+const mappingRelevanceEnum = z.enum(['core', 'supporting', 'revision']);
+
+export const pyqMapTopicBodySchema = z.object({
+  weightageMarks: z.number().min(0).max(200).optional().nullable(),
+  isPrimary: z.boolean().optional().default(false),
+  relevance: mappingRelevanceEnum.optional().default('core'),
+  mappingNote: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .nullable()
+    .refine((v) => !v || !containsUnsafeHtml(v), 'Mapping note contains unsafe HTML'),
+});
+
+export const pyqBulkLinkSchema = z.object({
+  mappings: z
+    .array(
+      z.object({
+        topicId: mongoId,
+        weightageMarks: z.number().min(0).max(200).optional().nullable(),
+        isPrimary: z.boolean().optional().default(false),
+        relevance: mappingRelevanceEnum.optional().default('core'),
+        mappingNote: z
+          .string()
+          .trim()
+          .max(500)
+          .optional()
+          .nullable()
+          .refine((v) => !v || !containsUnsafeHtml(v), 'Mapping note contains unsafe HTML'),
+      })
+    )
+    .max(50, 'Cannot link more than 50 topics to a single PYQ'),
+});
+
 export const pyqTopicMappingCreateSchema = z.object({
   pyqId: mongoId,
   topicId: mongoId,
+  weightageMarks: z.number().min(0).max(200).optional().nullable(),
+  isPrimary: z.boolean().optional().default(false),
+  relevance: mappingRelevanceEnum.optional().default('core'),
+  mappingNote: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .nullable()
+    .refine((v) => !v || !containsUnsafeHtml(v), 'Mapping note contains unsafe HTML'),
   status: z.enum(['pending', 'verified', 'archived']).default('pending'),
   reviewComment: z.string().trim().optional().nullable(),
   ...baseFields,
 });
 
 export const pyqTopicMappingUpdateSchema = z.object({
+  weightageMarks: z.number().min(0).max(200).optional().nullable(),
+  isPrimary: z.boolean().optional(),
+  relevance: mappingRelevanceEnum.optional(),
+  mappingNote: z
+    .string()
+    .trim()
+    .max(500)
+    .optional()
+    .nullable()
+    .refine((v) => !v || !containsUnsafeHtml(v), 'Mapping note contains unsafe HTML'),
   status: z.enum(['pending', 'verified', 'archived']).optional(),
   reviewComment: z.string().trim().optional().nullable(),
   ...baseFields,
@@ -342,8 +452,10 @@ export const listQuerySchema = z.object({
     .default('20'),
   status: statusAcademic.optional(),
   institutionId: mongoId.optional(),
+  subjectId: mongoId.optional(),
   pyqId: mongoId.optional(),
   topicId: mongoId.optional(),
+  includeMappings: z.enum(['true', 'false']).optional(),
 });
 
 const slug = z.string().trim().min(1, 'Slug is required');
@@ -361,7 +473,18 @@ export const resolveCataloguePathQuerySchema = z.object({
 
 const progressTopicEntrySchema = z.object({
   topicId: mongoId,
-  status: z.enum(['not_started', 'in_progress', 'completed']).default('not_started'),
+  status: z.enum([
+    'not_started',
+    'in_progress',
+    'completed',
+    'learned',
+    'practiced',
+    'mastered',
+    'needs_revision',
+  ]).default('not_started'),
+  pyqAttempts: z.number().int().min(0).optional(),
+  correctCount: z.number().int().min(0).optional(),
+  incorrectCount: z.number().int().min(0).optional(),
 });
 
 const progressLocationSchema = z.object({
@@ -447,30 +570,17 @@ export const searchQuerySchema = z.object({
 function containsUnsafeHtml(html) {
   if (!html || typeof html !== 'string') return false;
 
-  // Strip math delimiters first so we don't flag content inside math
-  const withoutMath = html.replace(/\$[^$]+\$/g, '').replace(/\\\[[^\]]*\\\]/g, '');
-
-  // Check for script tags
-  if (/<script\b[^>]*>[\s\S]*?<\/script>/gi.test(withoutMath)) return true;
-
-  // Check for event handlers
-  if (/\bon(click|dblclick|mouseover|mouseout|mousedown|mouseup|mousemove|mouseenter|mouseleave|keydown|keyup|keypress|load|unload|abort|error|change|submit|reset|focus|blur|select|scroll|resize|drag|drop|contextmenu|copy|cut|paste|beforeunload)\s*=/gi.test(withoutMath)) {
+  if (/<script\b[^>]*>[\s\S]*?<\/script>/gi.test(html) || /<script\b/gi.test(html)) return true;
+  if (/<style\b[^>]*>[\s\S]*?<\/style>/gi.test(html) || /<style\b/gi.test(html)) return true;
+  if (/<\s*(iframe|object|embed|applet|video|audio|source|track|svg|math|link|meta|base)\b/gi.test(html)) {
     return true;
   }
-
-  // Check for javascript: URIs
-  if (/javascript:/gi.test(withoutMath)) return true;
-
-  // Check for iframe, object, embed tags
-  if (/(iframe|object|embed|applet|video|audio|source|track)[\s>]/gi.test(withoutMath)) {
+  if (/(javascript|vbscript)\s*:/gi.test(html) || /data\s*:\s*text\/html/gi.test(html)) {
     return true;
   }
-
-  // Check for style tags
-  if (/<style\b[^>]*>[\s\S]*?<\/style>/gi.test(withoutMath)) return true;
-
-  // Check for on* attributes generally
-  if (/\bon[a-zA-Z]+\s*=/gi.test(withoutMath)) return true;
+  if (/<[^>]*\bon[a-zA-Z]+\s*=/gi.test(html)) {
+    return true;
+  }
 
   return false;
 }

@@ -1,0 +1,41 @@
+# 08 — Security Audit
+
+**Method:** Manual static security audit of authentication, authorization, session/cookie handling, input validation, storage, headers, CORS, rate limiting, and sensitive data paths.  
+**Note:** No live MongoDB instance or running production environment was attacked. Findings are verified from source code.
+
+---
+
+## Findings Summary
+
+| ID | Severity | Area | File(s) & Lines | Vulnerability / Risk | Recommended Remediation |
+|---|---|---|---|---|---|
+| SEC-01 | **P0 Critical** | Privilege Escalation | `server/src/modules/auth/validators.js:12-16`, `auth/service.js:100-118` | Public `POST /api/v1/auth/register` accepts client-supplied `role` (`student`, `operator`, `super_admin`) and saves it directly on the new `User` document. Anyone can self-register as a Super Admin. | Remove `role` from `registerSchema` and hardcode `role: 'student'` in `register()`. |
+| SEC-02 | **P0 Critical** | Account Takeover / Secret Exposure | `server/src/modules/auth/service.js:122, 272, 290, 488` | `register`, `resendVerification`, `forgotPassword`, and `createInvitation` return plaintext `verificationToken`, `resetToken`, and operator invitation `token` in the JSON HTTP response. Any attacker can reset any user's password (including Super Admin) by requesting `/forgot-password`. | Never return raw tokens in HTTP responses. Send out-of-band via email adapter (allow dev log/capture only behind `NODE_ENV === 'test'`). |
+| SEC-03 | **P0 Critical** | Broken Access Control (Auth bypass / outage) | `server/src/app.js:62`, `academic-catalogue/routes.js`, `academic-catalogue/policies.js` | `catalogue` module defines its own `requireAuth` checking `req.user` without ever verifying JWTs, and `auth/policies.js#requireAuth` is never mounted on `/api/v1/catalogue`. Currently causes 100% 401; if fixed hastily without service-layer scope checks, exposes all writes. | Mount `auth/policies.js#requireAuth` on `/api/v1/catalogue` (except explicitly public endpoints if any) and audit every write path. |
+| SEC-04 | **P1 High** | Broken Object-Level / Scope Authorization | `server/src/modules/academic-catalogue/service.js` (`createEntity`, `updateEntity`, `reorderEntities`, theory write functions) | Operators are only role-checked (`['super_admin', 'operator']`) on generic catalogue CRUD and theory content writes — `checkScope(actorId, subjectId)` is NOT enforced on those functions. An operator assigned to EE could modify CSE/ECE content. | Resolve owning `subjectId` and enforce `checkScope(actorId, subjectId)` inside every write service function for non-`super_admin` actors. |
+| SEC-05 | **P1 High** | Data Exposure Across Roles | `server/src/modules/content-gaps/service.js:363-371` | `getGapSummary` invokes `getNoResultSearches()` and `getContentFeedback()` without passing `actor`, leaking platform-wide feedback descriptions and `userId` values to scoped operators. | Pass `actor` to all sub-queries and scope/restrict feedback and search reports to `super_admin` or operator's assigned subjects. |
+| SEC-06 | **P1 High** | Path Traversal | `server/src/shared/storage/storage.js:45-74` | `storeFile`, `fileExists`, `readFile`, and `deleteFile` join `STORAGE_DIR` + `storageKey` without verifying the resolved path remains strictly inside `STORAGE_DIR + path.sep`. | Normalize via `path.resolve` and reject any key whose resolved path does not start with `path.resolve(STORAGE_DIR) + path.sep`. |
+| SEC-07 | **P1 High** | XSS Filter Bypass | `server/src/modules/academic-catalogue/validators.js:447-476` | `containsUnsafeHtml()` strips `$[^$]+$` math segments before scanning for `<script>`, event handlers, and `javascript:`. Payload `$<script>alert(1)</script>$` bypasses validation completely. | Validate/sanitize using safe React text rendering (already used in `TheoryBlock.jsx`) and avoid regex HTML stripping as a security boundary; if HTML is ever allowed, use `DOMPurify` with strict allowlist. |
+| SEC-08 | **P1 High** | Missing Rate Limiting & CSRF Considerations | `auth/routes.js:100`, `auth/controller.js:67-73` | `POST /invitations/accept` has no rate limiter. Cookie-based `/auth/refresh` lacks explicit `Origin` / custom-header check; `SameSite=Lax` breaks cross-origin iframe previews while failing CSRF defense if changed to `SameSite=None` without Origin/header validation. | Add rate limiter to `/invitations/accept`. Verify matching `Origin` (against `Host`/`X-Forwarded-Host`) or `X-Requested-With` header on cookie-authenticated mutations. |
+| SEC-09 | **P1 High** | Permissive CORS with Credentials | `server/src/app.js:33` | `cors({ origin: process.env.CLIENT_ORIGIN || true, credentials: true })` reflects any arbitrary `Origin` with credentials enabled whenever `CLIENT_ORIGIN` is unset. | Restrict to explicit allowlist in production (`process.env.CLIENT_ORIGIN`); do not reflect arbitrary origins with `credentials: true`. |
+| SEC-10 | **P2 Medium** | Stored XSS Risk via SVG Upload | `server/src/shared/storage/storage.js:16` | `ALLOWED_MIME_TYPES` permits `image/svg+xml`. If served inline without `Content-Disposition: attachment` and strict CSP, embedded scripts execute in browser origin. | Remove `image/svg+xml` or sanitize/force download with `X-Content-Type-Options: nosniff`. |
+| SEC-11 | **P2 Medium** | Email Verification Bypass at Login | `server/src/modules/auth/service.js:126-152` | Unverified (`pending_verification`) accounts can log in and receive access/refresh tokens immediately. | Enforce `emailVerified === true` (or `status === 'active'`) once email delivery or pilot policy is finalized. |
+| SEC-12 | **P2 Medium** | Password Reset Doesn't Revoke Sessions | `server/src/modules/auth/service.js:294-317` | `resetPassword()` updates password hash but leaves all existing `Session` refresh tokens active. | Call `revokeAllSessions(user._id)` after password reset. |
+| SEC-13 | **P2 Medium** | Token Hash Leak in `listInvitations` | `server/src/modules/auth/service.js:492-496` | Uses `.lean()` without `.select('-token')`, exposing hashed invitation tokens in response JSON. | Add `.select('-token')`. |
+| SEC-14 | **P2 Medium** | User Enumeration in `resendVerification` | `server/src/modules/auth/service.js:258-263` | Returns `400 Email already verified` for existing verified emails vs generic 200 message for unknown emails. | Return generic 200 message in both cases. |
+| SEC-15 | **P2 Medium** | Weak/Uncontrolled `CLIENT` Auth State (no CSRF / `X-Frame-Options` tradeoff) | `server/src/app.js:21-32` | Helmet has `contentSecurityPolicy: false` and `frameguard: false` (added for preview iframe compatibility). Production deployments should re-enable strict CSP and explicit `frame-ancestors`. | Gate `frameguard: false` to dev/preview environment only; define strict CSP for production. |
+| SEC-16 | **P3 Low** | Ephemeral Boot Secrets | `server/src/server.js:8-10` | Missing `SESSION_SECRET`/`JWT_*` fall back to random per-boot values. Safe against hardcoded secrets, but restarts invalidate all tokens and multi-instance scaling breaks. | Document and enforce required persistent secrets in production deployment config. |
+| SEC-17 | **P3 Low** | Dependency Audit Unavailable | Root `package.json` | No `package-lock.json` exists in the repo, so `npm audit` returned `ENOLOCK`. | Generate and commit a lockfile in CI and run `npm audit` regularly. |
+
+---
+
+## Verified Positive Safeguards
+
+- Passwords hashed with `bcryptjs` cost factor **12** (`auth/models.js:33`).
+- Verification, reset, invitation, and session refresh tokens are SHA-256 hashed before DB storage (`auth/service.js:43-45`).
+- Refresh token rotation implemented on `/auth/refresh` (revokes old session, issues new).
+- `academic-catalogue/routes.js:9-28` rejects nested `$`-prefixed NoSQL operators in query parameters.
+- `TheoryBlock.jsx` renders all text through safe React JSX bindings (no `dangerouslySetInnerHTML`, `innerHTML`, or `eval`).
+- Auth endpoints (`/register`, `/login`, `/resend-verification`, `/forgot-password`, `/reset-password`) have `express-rate-limit` configured.
+- `Student360` access writes an audit log entry (`Student360Access` + `AuditLog`) requiring an explicit `reason`.
+- No hardcoded API keys or production credentials found in source code.

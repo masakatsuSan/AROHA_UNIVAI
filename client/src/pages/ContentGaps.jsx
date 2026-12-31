@@ -3,7 +3,7 @@ import { useAuth } from '../contexts/AuthContext.jsx';
 import { api } from '../api.js';
 
 export function ContentGaps() {
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -12,7 +12,8 @@ export function ContentGaps() {
     if (user?.role !== 'super_admin' && user?.role !== 'operator') {
       return;
     }
-    api.getContentGapSummary()
+    api
+      .getContentGapSummary()
       .then((res) => {
         setSummary(res.data);
         setLoading(false);
@@ -28,75 +29,70 @@ export function ContentGaps() {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
-      <header className="bg-white border-b border-gray-200 px-6 py-4">
-        <div className="flex justify-between items-center">
-          <div className="flex items-center gap-3">
-            <span className="text-xl font-bold text-blue-600">AROHA</span>
-            <span className="text-sm font-medium text-gray-600">Content Gaps</span>
-          </div>
-          <div className="flex items-center gap-2">
-            <span className="text-sm text-gray-600">{user?.email}</span>
-            <button
-              onClick={logout}
-              className="text-sm text-red-600 hover:text-red-800 underline"
-            >
-              Log out
-            </button>
-          </div>
-        </div>
+    <div className="space-y-8">
+      <header className="border-b border-[#E2ECFF] pb-6">
+        <p className="aroha-eyebrow">Coverage Diagnostics</p>
+        <h1 className="aroha-heading mt-2 text-3xl sm:text-4xl">Content Gaps</h1>
+        <p className="mt-2 max-w-2xl text-sm text-[#475569]">
+          Track topics missing verified theory blocks, unmapped PYQs, or incomplete syllabus coverage.
+        </p>
       </header>
 
-      <main className="max-w-7xl mx-auto px-6 py-8">
-        <h1 className="text-2xl font-bold mb-6">Content Gap & Operator Quality Analytics</h1>
-
-        {loading ? (
-          <div className="flex items-center justify-center py-20">
-            <p className="text-gray-600">Loading...</p>
-          </div>
-        ) : error ? (
-          <div className="p-4 bg-red-50 border border-red-200 text-red-800 rounded">
-            <p>{error}</p>
-          </div>
-        ) : summary ? (
-          <div className="space-y-6">
-            <div className="bg-white border border-gray-200 rounded-lg p-6">
-              <h2 className="text-lg font-semibold mb-4">Total Gaps: {summary.totalGaps}</h2>
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {Object.entries(summary.categories || {}).map(([key, value]) => (
-                  <div key={key} className="bg-gray-50 p-4 rounded-lg">
-                    <h3 className="text-sm font-medium text-gray-500 mb-1">{key.replace(/_/g, ' ')}</h3>
-                    <p className="text-2xl font-bold text-gray-900">{value.count}</p>
-                  </div>
-                ))}
-              </div>
+      {loading ? (
+        <div className="aroha-card-sm p-10 text-center text-sm text-[#475569]">
+          Loading content gap report...
+        </div>
+      ) : error ? (
+        <div role="alert" className="aroha-card-sm bg-[#EBF2FF] p-5 text-sm text-[#0A1628] ring-1 ring-[#2563EB]/25">
+          {error}
+        </div>
+      ) : summary ? (
+        <div className="space-y-6">
+          <div className="aroha-card-sm space-y-4 p-6">
+            <div className="flex items-baseline justify-between gap-2">
+              <h2 className="text-base font-semibold text-[#0A1628]">Gap Summary</h2>
+              <span className="font-display text-2xl font-semibold tabular-nums text-[#0A1628]">
+                {summary.totalGaps}
+              </span>
             </div>
-
-            {Object.entries(summary.categories || {}).map(([key, value]) => (
-              <div key={key} className="bg-white border border-gray-200 rounded-lg p-6">
-                <h2 className="text-lg font-semibold mb-3">
-                  {key.replace(/_/g, ' ')} ({value.count})
-                </h2>
-                {value.items && value.items.length > 0 ? (
-                  <ul className="space-y-2">
-                    {value.items.map((item, idx) => (
-                      <li key={idx} className="text-sm text-gray-700 border-b pb-2">
-                        <pre className="text-xs text-gray-500 overflow-x-auto">
-                          {JSON.stringify(item, null, 2)}
-                        </pre>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-sm text-gray-500">No gaps found.</p>
-                )}
-              </div>
-            ))}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {Object.entries(summary.categories || {}).map(([key, value]) => (
+                <div key={key} className="rounded-2xl bg-[#F8FAFF] p-4 ring-1 ring-[#E2ECFF]">
+                  <p className="text-xs font-medium capitalize text-[#475569]">
+                    {key.replace(/_/g, ' ')}
+                  </p>
+                  <p className="mt-1 font-display text-2xl font-semibold tabular-nums text-[#0A1628]">
+                    {value.count}
+                  </p>
+                </div>
+              ))}
+            </div>
           </div>
-        ) : (
-          <p className="text-sm text-gray-500">No data available.</p>
-        )}
-      </main>
+
+          {Object.entries(summary.categories || {}).map(([key, value]) => (
+            <section key={key} className="aroha-card-sm space-y-3 p-6">
+              <h2 className="text-base font-semibold capitalize text-[#0A1628]">
+                {key.replace(/_/g, ' ')} ({value.count})
+              </h2>
+              {value.items && value.items.length > 0 ? (
+                <ul className="divide-y divide-[#E2ECFF]">
+                  {value.items.map((item, idx) => (
+                    <li key={item._id || idx} className="py-2.5 text-sm text-[#475569]">
+                      {item.title || item.questionText || item.name || JSON.stringify(item)}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-sm text-[#475569]">No gaps found in this category.</p>
+              )}
+            </section>
+          ))}
+        </div>
+      ) : (
+        <div className="aroha-card-sm p-10 text-center text-sm text-[#475569]">
+          No gap data available yet.
+        </div>
+      )}
     </div>
   );
 }

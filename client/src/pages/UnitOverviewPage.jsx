@@ -1,9 +1,13 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
+import { ArrowLeft, ArrowRight } from 'lucide-react';
 import { api } from '../api.js';
+import { guestApi } from '../lib/guestCatalogue.js';
+import { useAuth } from '../contexts/AuthContext.jsx';
 
 export function UnitOverviewPage() {
   const { offeringId, unitSlug } = useParams();
+  const { user } = useAuth();
   const [unit, setUnit] = useState(null);
   const [chapters, setChapters] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -14,7 +18,8 @@ export function UnitOverviewPage() {
     let mounted = true;
     async function load() {
       try {
-        const chain = await api.resolveCataloguePath({
+        const client = user ? api : guestApi;
+        const chain = await client.resolveCataloguePath({
           subjectOfferingId: offeringId,
           unitSlug,
           chapterSlug: undefined,
@@ -25,7 +30,7 @@ export function UnitOverviewPage() {
         setUnit(resolved.unit || null);
 
         if (resolved.unit) {
-          const chaptersRes = await api.getStudentCatalog(offeringId);
+          const chaptersRes = await client.getStudentCatalog(offeringId);
           if (!mounted) return;
           const catalog = chaptersRes.data?.tree || [];
           for (const u of catalog) {
@@ -43,26 +48,27 @@ export function UnitOverviewPage() {
     }
     load();
     return () => { mounted = false; };
-  }, [offeringId, unitSlug]);
+  }, [offeringId, unitSlug, user]);
 
   if (loading) {
     return (
       <div className="flex items-center justify-center py-24">
-        <p className="text-gray-600">Loading unit...</p>
+        <p className="text-sm text-[#475569]">Loading unit...</p>
       </div>
     );
   }
 
   if (error || !unit) {
     return (
-      <div className="p-8 bg-white border border-gray-200 rounded-lg text-center">
-        <p className="text-gray-700 mb-1 font-medium">Unit not available</p>
-        <p className="text-sm text-gray-500 mb-4">
+      <div className="aroha-card-sm p-8 text-center">
+        <p className="font-medium text-[#0A1628]">Unit not available</p>
+        <p className="mt-2 text-sm text-[#475569]">
           This unit may be unpublished or removed. Drafts are never shown to students.
         </p>
         <button
+          type="button"
           onClick={() => navigate(`/subjects/${offeringId}`)}
-          className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 text-sm font-medium"
+          className="aroha-btn-primary mt-5"
         >
           Back to subject
         </button>
@@ -71,60 +77,60 @@ export function UnitOverviewPage() {
   }
 
   return (
-    <div className="space-y-6">
-      <section aria-labelledby="heading-unit">
+    <div className="space-y-10">
+      <section aria-labelledby="heading-unit" className="border-b border-[#E2ECFF] pb-8">
         <button
+          type="button"
           onClick={() => navigate(`/subjects/${offeringId}`)}
-          className="text-sm text-gray-600 hover:text-gray-800 mb-2"
+          className="focus-ring mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-[#475569] transition hover:text-[#2563EB]"
         >
-          ← Back to subject
+          <ArrowLeft className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+          <span>Back to subject</span>
         </button>
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <span className="text-sm font-mono text-gray-500">Unit {unit.unitNumber}</span>
-            <h2 id="heading-unit" className="text-2xl font-semibold text-gray-900 mt-1">
-              {unit.title}
-            </h2>
-            {unit.description && (
-              <p className="text-sm text-gray-600 mt-1">{unit.description}</p>
-            )}
-          </div>
-        </div>
+        <p className="aroha-eyebrow tabular-nums">Unit {unit.unitNumber}</p>
+        <h2 id="heading-unit" className="aroha-heading mt-2 text-3xl sm:text-4xl">
+          {unit.title}
+        </h2>
+        {unit.description && (
+          <p className="mt-3 max-w-2xl text-base text-[#475569]">{unit.description}</p>
+        )}
       </section>
 
       <section aria-labelledby="heading-chapters">
-        <h3 id="heading-chapters" className="text-lg font-semibold text-gray-900 mb-3">
+        <h3 id="heading-chapters" className="aroha-eyebrow mb-4">
           Chapters
         </h3>
         {chapters.length === 0 ? (
-          <div className="p-8 bg-white border border-gray-200 rounded-lg text-center">
-            <p className="text-gray-600 mb-1">No chapters available in this unit yet</p>
-            <p className="text-sm text-gray-500">
+          <div className="rounded-2xl border border-[#E2ECFF] bg-white p-10 text-center">
+            <p className="font-medium text-[#0A1628]">No chapters available in this unit yet</p>
+            <p className="mt-2 text-sm text-[#475569]">
               Check back later, or choose another unit.
             </p>
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="divide-y divide-[#E2ECFF] border-y border-[#E2ECFF]">
             {chapters.map((chapter) => (
               <Link
                 key={chapter._id}
                 to={`/subjects/${offeringId}/chapter/${chapter.slug}`}
-                className="block p-4 bg-white border border-gray-200 rounded-lg hover:border-blue-400 hover:shadow-sm transition"
+                className="group flex items-center justify-between gap-4 py-5 transition hover:bg-[#FFFFFF]/70 sm:px-3"
               >
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <span className="text-sm text-gray-500">
-                      Chapter {chapter.displayOrder + 1}.
-                    </span>{' '}
-                    <span className="font-medium text-gray-800">{chapter.title}</span>
-                  </div>
-                  <span className="text-sm text-gray-500">
-                    {chapter.topics?.length || 0} topics
-                  </span>
+                <div className="min-w-0">
+                  <p className="font-display text-xl font-semibold text-[#0A1628] transition group-hover:text-[#2563EB]">
+                    Chapter {chapter.displayOrder + 1} · {chapter.title}
+                  </p>
+                  {chapter.description && (
+                    <p className="mt-1 text-sm text-[#475569]">{chapter.description}</p>
+                  )}
                 </div>
-                {chapter.description && (
-                  <p className="mt-1 text-sm text-gray-600">{chapter.description}</p>
-                )}
+                <div className="flex shrink-0 items-center gap-3 text-xs text-[#475569] tabular-nums">
+                  <span>{chapter.topics?.length || 0} topics</span>
+                  <ArrowRight
+                    className="h-4 w-4 text-[#94A3B8] transition group-hover:translate-x-0.5 group-hover:text-[#2563EB]"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                </div>
               </Link>
             ))}
           </div>

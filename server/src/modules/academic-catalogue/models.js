@@ -70,6 +70,7 @@ const disciplineSchema = new mongoose.Schema(
       enum: ['university_wide', 'selected_colleges'],
       required: true,
     },
+    description: { type: String, trim: true },
     status: statusField('academic'),
     ...commonFields,
   },
@@ -115,6 +116,9 @@ const curriculumVersionSchema = new mongoose.Schema(
 
 curriculumVersionSchema.index({ institutionId: 1, version: 1 }, { unique: true });
 
+import { AcademicYear, Semester } from './hierarchyModels.js';
+export { AcademicYear, Semester };
+
 const subjectSchema = new mongoose.Schema(
   {
     institutionId: {
@@ -127,8 +131,28 @@ const subjectSchema = new mongoose.Schema(
     slug: { type: String, required: true, trim: true, lowercase: true },
     disciplineScopes: {
       type: [String],
-      enum: ['COMMON', 'EE', 'ECE', 'CSE'],
       default: ['COMMON'],
+    },
+    programmeId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Programme',
+    },
+    disciplineId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Discipline',
+    },
+    academicYearId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'AcademicYear',
+    },
+    semesterNumber: { type: Number, min: 1, max: 16 },
+    curriculumVersionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'CurriculumVersion',
+    },
+    assignedAdminId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
     },
     description: { type: String, trim: true },
     status: statusField('academic'),
@@ -167,7 +191,11 @@ const subjectOfferingSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'CurriculumVersion',
     },
-    semesterNumber: { type: Number, min: 1, max: 12 },
+    academicYearId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'AcademicYear',
+    },
+    semesterNumber: { type: Number, min: 1, max: 16 },
     courseCode: { type: String, trim: true },
     credits: { type: Number, min: 0 },
     availabilityScope: {
@@ -192,8 +220,8 @@ subjectOfferingSchema.index(
   { subjectId: 1, curriculumVersionId: 1, semesterNumber: 1 },
   { unique: true }
 );
-subjectOfferingSchema.index({ institutionId: 1, status: 1 });
-subjectOfferingSchema.index({ subjectId: 1, status: 1 });
+subjectOfferingSchema.index({ institutionId: 1, applicabilityStatus: 1 });
+subjectOfferingSchema.index({ subjectId: 1, applicabilityStatus: 1 });
 
 const unitSchema = new mongoose.Schema(
   {
@@ -209,6 +237,7 @@ const unitSchema = new mongoose.Schema(
     },
     unitNumber: { type: Number, required: true, min: 1, max: 999 },
     title: { type: String, required: true, trim: true },
+    slug: { type: String, trim: true, lowercase: true },
     description: { type: String, trim: true },
     displayOrder: { type: Number, required: true, min: 0 },
     status: statusField('academic'),
@@ -218,6 +247,7 @@ const unitSchema = new mongoose.Schema(
 );
 
 unitSchema.index({ subjectOfferingId: 1, unitNumber: 1 }, { unique: true });
+unitSchema.index({ subjectOfferingId: 1, slug: 1 }, { unique: true, sparse: true });
 unitSchema.index({ subjectOfferingId: 1, displayOrder: 1 });
 unitSchema.index({ subjectId: 1, status: 1 });
 
@@ -301,6 +331,14 @@ const theoryContentBlockSchema = new mongoose.Schema(
         'mistake',
         'examRelevance',
         'revision',
+        'heading',
+        'paragraph',
+        'richText',
+        'table',
+        'code',
+        'quickRecall',
+        'relatedTopic',
+        'pyqRef',
       ],
     },
     content: { type: String, required: true },
@@ -374,6 +412,36 @@ const pyqOptionSchema = new mongoose.Schema(
 
 const pyqSchema = new mongoose.Schema(
   {
+    subjectId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Subject',
+    },
+    universityId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Institution',
+    },
+    departmentId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Discipline',
+    },
+    curriculumVersionId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'CurriculumVersion',
+    },
+    semesterNumber: { type: Number, min: 1, max: 16 },
+    unitId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Unit',
+    },
+    chapterId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Chapter',
+    },
+    questionType: {
+      type: String,
+      enum: ['mcq', 'short', 'long', 'numerical', 'derivation', 'programming'],
+      default: 'short',
+    },
     questionText: { type: String, required: true, trim: true },
     parts: [pyqPartSchema],
     options: [pyqOptionSchema],
@@ -383,6 +451,7 @@ const pyqSchema = new mongoose.Schema(
     sourceLocator: { type: String, trim: true },
     figureRefs: [{ type: String, trim: true }],
     solution: { type: String, trim: true },
+    explanation: { type: String, trim: true },
     verificationState: {
       type: String,
       enum: ['verified', 'pending', 'retired'],
@@ -415,6 +484,34 @@ const pyqTopicMappingSchema = new mongoose.Schema(
       ref: 'Topic',
       required: true,
     },
+    subjectId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Subject',
+    },
+    unitId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Unit',
+    },
+    chapterId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'Chapter',
+    },
+    weightageMarks: {
+      type: Number,
+      min: 0,
+      max: 200,
+      default: null,
+    },
+    isPrimary: {
+      type: Boolean,
+      default: false,
+    },
+    relevance: {
+      type: String,
+      enum: ['core', 'supporting', 'revision'],
+      default: 'core',
+    },
+    mappingNote: { type: String, trim: true, maxlength: 500 },
     status: {
       type: String,
       enum: ['pending', 'verified', 'archived'],
@@ -440,7 +537,7 @@ const pyqTopicMappingSchema = new mongoose.Schema(
 pyqTopicMappingSchema.index({ pyqId: 1, topicId: 1 }, { unique: true });
 pyqTopicMappingSchema.index({ topicId: 1, status: 1 });
 pyqTopicMappingSchema.index({ pyqId: 1, status: 1 });
-pyqTopicMappingSchema.index({ _modelType: 1, topicId: 1 });
+pyqTopicMappingSchema.index({ subjectId: 1, unitId: 1, status: 1 });
 
 export const PYQTopicMapping = mongoose.model('PYQTopicMapping', pyqTopicMappingSchema);
 
@@ -497,10 +594,22 @@ const progressTopicSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ['not_started', 'in_progress', 'completed'],
+      enum: [
+        'not_started',
+        'in_progress',
+        'completed',
+        'learned',
+        'practiced',
+        'mastered',
+        'needs_revision',
+      ],
       required: true,
       default: 'not_started',
     },
+    pyqAttempts: { type: Number, default: 0, min: 0 },
+    correctCount: { type: Number, default: 0, min: 0 },
+    incorrectCount: { type: Number, default: 0, min: 0 },
+    lastAccessedAt: { type: Date, default: null },
     completedAt: { type: Date, default: null },
   },
   { _id: false }
@@ -555,7 +664,6 @@ const bookmarkSchema = new mongoose.Schema(
     },
     entityId: {
       type: mongoose.Schema.Types.ObjectId,
-      refPath: 'entityType',
       required: true,
     },
     subjectOfferingId: {
@@ -637,6 +745,8 @@ export const MODELS = {
   Programme,
   Discipline,
   AcademicBatch,
+  AcademicYear,
+  Semester,
   CurriculumVersion,
   Subject,
   SubjectOffering,

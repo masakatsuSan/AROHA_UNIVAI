@@ -1,9 +1,13 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
+import { ArrowLeft, ArrowRight, Clock } from 'lucide-react';
 import { api } from '../api.js';
+import { guestApi } from '../lib/guestCatalogue.js';
+import { useAuth } from '../contexts/AuthContext.jsx';
 
 export function ChapterTopicBrowser() {
   const { offeringId, chapterSlug } = useParams();
+  const { user } = useAuth();
   const [catalog, setCatalog] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
@@ -13,7 +17,8 @@ export function ChapterTopicBrowser() {
     let mounted = true;
     async function load() {
       try {
-        const res = await api.getStudentCatalog(offeringId);
+        const client = user ? api : guestApi;
+        const res = await client.getStudentCatalog(offeringId);
         if (!mounted) return;
         setCatalog(res.data?.tree || []);
       } catch (err) {
@@ -26,24 +31,25 @@ export function ChapterTopicBrowser() {
     return () => {
       mounted = false;
     };
-  }, [offeringId]);
+  }, [offeringId, user]);
 
   if (loading) {
     return (
       <div className="flex items-center justify-center py-24">
-        <p className="text-gray-600">Loading chapter...</p>
+        <p className="text-sm text-[#475569]">Loading chapter...</p>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="p-8 bg-white border border-gray-200 rounded-lg text-center">
-        <p className="text-red-600 mb-2">Could not load chapter</p>
-        <p className="text-sm text-gray-600">{error}</p>
+      <div className="aroha-card-sm p-8 text-center">
+        <p className="font-medium text-[#0A1628]">Could not load chapter</p>
+        <p className="mt-2 text-sm text-[#475569]">{error}</p>
         <button
+          type="button"
           onClick={() => navigate('/subjects')}
-          className="mt-4 text-sm text-blue-600 underline"
+          className="aroha-btn-secondary mt-5"
         >
           Back to subjects
         </button>
@@ -51,7 +57,6 @@ export function ChapterTopicBrowser() {
     );
   }
 
-  // Flatten published units/chapters and locate the requested chapter by slug.
   const flatChapters = [];
   for (const unit of catalog || []) {
     for (const chapter of unit.chapters || []) {
@@ -62,14 +67,15 @@ export function ChapterTopicBrowser() {
 
   if (!match) {
     return (
-      <div className="p-8 bg-white border border-gray-200 rounded-lg text-center">
-        <p className="text-gray-700 mb-1 font-medium">Chapter not available</p>
-        <p className="text-sm text-gray-500 mb-4">
+      <div className="aroha-card-sm p-8 text-center">
+        <p className="font-medium text-[#0A1628]">Chapter not available</p>
+        <p className="mt-2 text-sm text-[#475569]">
           This chapter may be unpublished or removed. Drafts are not visible to students.
         </p>
         <button
+          type="button"
           onClick={() => navigate(`/subjects/${offeringId}`)}
-          className="px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 text-sm font-medium"
+          className="aroha-btn-primary mt-5"
         >
           Back to subject
         </button>
@@ -81,57 +87,73 @@ export function ChapterTopicBrowser() {
   const topics = chapter.topics || [];
 
   return (
-    <div className="space-y-6">
-      <section aria-labelledby="heading-chapter">
+    <div className="space-y-10">
+      <section aria-labelledby="heading-chapter" className="border-b border-[#E2ECFF] pb-8">
         <button
+          type="button"
           onClick={() => navigate(`/subjects/${offeringId}`)}
-          className="text-sm text-gray-600 hover:text-gray-800 mb-2"
+          className="focus-ring mb-4 inline-flex items-center gap-1.5 text-sm font-medium text-[#475569] transition hover:text-[#2563EB]"
         >
-          ← Back to {unit.title}
+          <ArrowLeft className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+          <span>Back to {unit.title}</span>
         </button>
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <span className="text-sm font-mono text-gray-500">
-              Unit {unit.unitNumber} · Chapter {chapter.displayOrder + 1}
-            </span>
-            <h2 id="heading-chapter" className="text-2xl font-semibold text-gray-900 mt-1">
-              {chapter.title}
-            </h2>
-            {chapter.description && (
-              <p className="text-sm text-gray-600 mt-1">{chapter.description}</p>
-            )}
-          </div>
-        </div>
+        <p className="aroha-eyebrow tabular-nums">
+          Unit {unit.unitNumber} · Chapter {chapter.displayOrder + 1}
+        </p>
+        <h2 id="heading-chapter" className="aroha-heading mt-2 text-3xl sm:text-4xl">
+          {chapter.title}
+        </h2>
+        {chapter.description && (
+          <p className="mt-3 max-w-2xl text-base text-[#475569]">{chapter.description}</p>
+        )}
       </section>
 
       <section aria-labelledby="heading-topics">
-        <h3 id="heading-topics" className="text-lg font-semibold text-gray-900 mb-3">
-          Topics
+        <h3 id="heading-topics" className="aroha-eyebrow mb-4">
+          Topics · <span className="tabular-nums">{topics.length}</span>
         </h3>
         {topics.length === 0 ? (
-          <div className="p-8 bg-white border border-gray-200 rounded-lg text-center">
-            <p className="text-gray-600 mb-1">No topics available in this chapter yet</p>
-            <p className="text-sm text-gray-500">
+          <div className="rounded-2xl border border-[#E2ECFF] bg-white p-10 text-center">
+            <p className="font-medium text-[#0A1628]">No topics available in this chapter yet</p>
+            <p className="mt-2 text-sm text-[#475569]">
               Check back later, or choose another chapter.
             </p>
           </div>
         ) : (
-          <ul className="space-y-2">
+          <ul className="divide-y divide-[#E2ECFF] border-y border-[#E2ECFF]">
             {topics.map((topic) => (
               <li key={topic._id}>
                 <button
+                  type="button"
                   onClick={() =>
                     navigate(`/subjects/${offeringId}/chapter/${chapter.slug}/topic/${topic.slug}`)
                   }
-                  className="w-full text-left px-4 py-3 bg-white border border-gray-200 rounded-lg hover:border-blue-400 hover:shadow-sm transition"
+                  className="group flex w-full items-center justify-between gap-4 py-5 text-left transition hover:bg-[#FFFFFF]/70 sm:px-3"
                 >
-                  <span className="text-sm text-gray-500">{topic.displayOrder + 1}.</span>{' '}
-                  <span className="font-medium text-gray-900">{topic.title}</span>
-                  {topic.estimatedStudyMinutes ? (
-                    <span className="text-sm text-gray-500 ml-2">
-                      ({topic.estimatedStudyMinutes} min)
-                    </span>
-                  ) : null}
+                  <div className="min-w-0">
+                    <p className="text-base font-medium text-[#0A1628] transition group-hover:text-[#2563EB]">
+                      <span className="mr-3 tabular-nums text-[#94A3B8]">
+                        {topic.displayOrder + 1}.
+                      </span>
+                      {topic.title}
+                    </p>
+                    {topic.description && (
+                      <p className="mt-1 pl-6 text-sm text-[#475569]">{topic.description}</p>
+                    )}
+                  </div>
+                  <div className="flex shrink-0 items-center gap-4 text-xs text-[#475569] tabular-nums">
+                    {topic.estimatedStudyMinutes ? (
+                      <span className="inline-flex items-center gap-1">
+                        <Clock className="h-3.5 w-3.5 text-[#94A3B8]" strokeWidth={1.75} aria-hidden="true" />
+                        <span>{topic.estimatedStudyMinutes} min</span>
+                      </span>
+                    ) : null}
+                    <ArrowRight
+                      className="h-4 w-4 text-[#94A3B8] transition group-hover:translate-x-0.5 group-hover:text-[#2563EB]"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  </div>
                 </button>
               </li>
             ))}

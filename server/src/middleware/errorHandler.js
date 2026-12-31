@@ -51,19 +51,36 @@ export function errorHandler(err, req, res, next) {
   const statusCode = err.statusCode || 500;
   const isOperational =
     err.isOperational !== undefined ? err.isOperational : statusCode < 500;
+  const errorCode =
+    err.errorCode || err.code || (statusCode === 500 ? 'INTERNAL_SERVER_ERROR' : 'ERROR');
 
-  console.error(
-    JSON.stringify({
-      level: 'error',
-      requestId,
-      statusCode,
-      message: err.message,
-      stack: process.env.NODE_ENV === 'development' ? err.stack : undefined,
-    })
-  );
+  if (!isOperational || statusCode >= 500) {
+    console.error(
+      JSON.stringify({
+        level: 'error',
+        requestId,
+        statusCode,
+        message: err.message,
+        stack: process.env.NODE_ENV === 'development' ? err.stack : undefined,
+      })
+    );
 
-  if (process.env.NODE_ENV !== 'production' && !isOperational) {
-    console.error(err.stack);
+    if (process.env.NODE_ENV !== 'production' && !isOperational) {
+      console.error(err.stack);
+    }
+  } else if (errorCode !== 'MISSING_REFRESH_TOKEN') {
+    console.warn(
+      JSON.stringify({
+        level: 'warn',
+        requestId,
+        method: req.method,
+        path: req.originalUrl?.split('?')[0] || req.path,
+        statusCode,
+        code: errorCode,
+        message: err.message,
+        ...(Array.isArray(err.details) && err.details.length > 0 ? { details: err.details } : {}),
+      })
+    );
   }
 
   const message = isOperational ? err.message : 'Internal server error';
@@ -71,7 +88,7 @@ export function errorHandler(err, req, res, next) {
   return res.status(statusCode).json({
     success: false,
     error: {
-      code: err.errorCode || (statusCode === 500 ? 'INTERNAL_SERVER_ERROR' : 'ERROR'),
+      code: errorCode,
       message,
       requestId,
       details: err.details || [],

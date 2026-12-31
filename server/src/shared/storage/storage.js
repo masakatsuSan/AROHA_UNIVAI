@@ -13,11 +13,22 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/jpg',
   'image/gif',
   'image/webp',
-  'image/svg+xml',
 ]);
 
 // In-memory token store for signed URLs (token -> { storageKey, expiresAt })
 const signedUrlStore = new Map();
+
+function resolveSafeStoragePath(storageKey) {
+  if (!storageKey || typeof storageKey !== 'string') {
+    throw new Error('Invalid storage key');
+  }
+  const baseDir = path.resolve(STORAGE_DIR);
+  const resolved = path.resolve(baseDir, storageKey);
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    throw new Error('Path traversal attempt detected');
+  }
+  return resolved;
+}
 
 export function getStorageDir() {
   return STORAGE_DIR;
@@ -28,7 +39,7 @@ export function getMaxFileSize() {
 }
 
 export function isAllowedMimeType(mimeType) {
-  return ALLOWED_MIME_TYPES.has(mimeType.toLowerCase());
+  return typeof mimeType === 'string' && ALLOWED_MIME_TYPES.has(mimeType.toLowerCase());
 }
 
 export function ensureStorageDir() {
@@ -37,20 +48,20 @@ export function ensureStorageDir() {
 
 export function generateStorageKey(originalName) {
   const random = crypto.randomBytes(16).toString('hex');
-  const ext = path.extname(originalName);
-  const base = path.basename(originalName, ext).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const ext = path.extname(originalName).replace(/[^a-zA-Z0-9.]/g, '');
+  const base = path.basename(originalName, path.extname(originalName)).replace(/[^a-zA-Z0-9_-]/g, '_');
   return `${base}-${random}${ext}`;
 }
 
 export async function storeFile(storageKey, buffer) {
   await ensureStorageDir();
-  const filePath = path.join(STORAGE_DIR, storageKey);
+  const filePath = resolveSafeStoragePath(storageKey);
   await fs.writeFile(filePath, buffer);
   return filePath;
 }
 
 export async function fileExists(storageKey) {
-  const filePath = path.join(STORAGE_DIR, storageKey);
+  const filePath = resolveSafeStoragePath(storageKey);
   try {
     await fs.access(filePath);
     return true;
@@ -60,12 +71,12 @@ export async function fileExists(storageKey) {
 }
 
 export async function readFile(storageKey) {
-  const filePath = path.join(STORAGE_DIR, storageKey);
+  const filePath = resolveSafeStoragePath(storageKey);
   return fs.readFile(filePath);
 }
 
 export async function deleteFile(storageKey) {
-  const filePath = path.join(STORAGE_DIR, storageKey);
+  const filePath = resolveSafeStoragePath(storageKey);
   try {
     await fs.unlink(filePath);
   } catch {

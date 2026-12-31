@@ -7,6 +7,7 @@ import {
   OperatorInvitation,
   AuditLog,
   StudentProfile,
+  PlatformAvatar,
 } from './models.js';
 import {
   College,
@@ -42,6 +43,23 @@ function generateVerificationToken() {
 
 function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+function shouldExposeTestToken() {
+  return process.env.NODE_ENV === 'test' && process.env.EXPOSE_TEST_TOKENS !== 'false';
+}
+
+function sanitizeUser(user) {
+  if (!user) return null;
+  if (typeof user.toSafeObject === 'function') {
+    return user.toSafeObject();
+  }
+  const obj = { ...user };
+  delete obj.passwordHash;
+  delete obj.emailVerificationToken;
+  delete obj.passwordResetToken;
+  delete obj.avatarDataUrl;
+  return obj;
 }
 
 async function createSession(user, refreshToken, deviceInfo, ipAddress) {
@@ -97,7 +115,7 @@ async function getActiveSessions(userId) {
   return sessions;
 }
 
-export async function register({ email, password, role = 'student' }) {
+export async function register({ email, password }) {
   const existing = await User.findOne({ email }).lean();
   if (existing) {
     const err = new Error('Email already registered');
@@ -110,17 +128,20 @@ export async function register({ email, password, role = 'student' }) {
   const user = new User({
     email,
     passwordHash: password,
-    role,
+    role: 'student',
     status: 'pending_verification',
     emailVerificationToken: hashToken(verificationToken),
     emailVerificationExpires: new Date(Date.now() + 24 * 60 * 60 * 1000),
   });
   await user.save();
 
-  return {
-    user: user.toSafeObject(),
-    verificationToken, // returned only for development/testing; in production send via email
+  const response = {
+    user: sanitizeUser(user),
   };
+  if (shouldExposeTestToken()) {
+    response.verificationToken = verificationToken;
+  }
+  return response;
 }
 
 export async function login({ email, password, deviceInfo, ipAddress }) {
@@ -267,10 +288,13 @@ export async function resendVerification(email) {
   user.emailVerificationExpires = new Date(Date.now() + 24 * 60 * 60 * 1000);
   await user.save();
 
-  return {
+  const response = {
     message: 'Verification email sent',
-    verificationToken, // returned only for development/testing; in production send via email
   };
+  if (shouldExposeTestToken()) {
+    response.verificationToken = verificationToken;
+  }
+  return response;
 }
 
 export async function forgotPassword(email) {
@@ -285,10 +309,13 @@ export async function forgotPassword(email) {
   user.passwordResetExpires = new Date(Date.now() + 60 * 60 * 1000);
   await user.save();
 
-  return {
+  const response = {
     message: 'Password reset email sent',
-    resetToken, // returned only for development/testing; in production send via email
   };
+  if (shouldExposeTestToken()) {
+    response.resetToken = resetToken;
+  }
+  return response;
 }
 
 export async function resetPassword(token, password) {
@@ -312,8 +339,9 @@ export async function resetPassword(token, password) {
     user.status = 'active';
   }
   await user.save();
+  await revokeAllSessions(user._id);
 
-  return { user: user.toSafeObject() };
+  return { user: sanitizeUser(user) };
 }
 
 export async function getCurrentUser(userId) {
@@ -324,7 +352,16 @@ export async function getCurrentUser(userId) {
     err.code = 'USER_NOT_FOUND';
     throw err;
   }
-  return user.toSafeObject();
+  let avatarUrl = null;
+  if (user.avatarSource === 'upload' && user.avatarDataUrl) {
+    avatarUrl = user.avatarDataUrl;
+  } else if (user.avatarSource === 'gallery' && user.avatarId) {
+    const avatar = await PlatformAvatar.findById(user.avatarId)
+      .select('imageDataUrl isActive')
+      .lean();
+    if (avatar && avatar.isActive) avatarUrl = avatar.imageDataUrl;
+  }
+  return { ...sanitizeUser(user), avatarUrl };
 }
 
 export async function getUserSessions(userId) {
@@ -359,14 +396,46 @@ export async function checkScope(operatorId, subjectId) {
   return !!assignment;
 }
 
-export async function listAssignments(operatorId) {
-  const assignments = await AdminAssignment.find({
-    operatorId,
-    status: 'active',
-  })
-    .sort({ createdAt: -1 })
-    .lean();
-  return assignments;
+export async function checkDepartmentOrSubjectScope(actorId, subjectId, actorRole) {
+  if (actorRole === 'super_admin') return true;
+  if (!actorId || !subjectId) return false;
+  if (await checkScope(actorId, subjectId)) return true;
+
+  const user = await User.findById(actorId).select('role departmentId status').lean();
+  if (!user || user.role !== 'operator' || user.status === 'suspended' || !user.departmentId) {
+    return false;
+  }
+
+  const { Subject } = await import('../academic-catalogue/models.js');
+  const [dept, subj] = await Promise.all([
+    Discipline.findById(user.departmentId).select('_id code').lean(),
+    Subject.findById(subjectId).select('disciplineId disciplineScopes assignedAdminId').lean(),
+  ]);
+  if (!dept || !subj) return false;
+  if (subj.assignedAdminId && String(subj.assignedAdminId) === String(actorId)) return true;
+  if (subj.disciplineId && String(subj.disciplineId) === String(dept._id)) return true;
+  if (Array.isArray(subj.disciplineScopes) && dept.code && subj.disciplineScopes.includes(dept.code.toUpperCase())) {
+    return true;
+  }
+  return false;
+}
+
+export async function listAssignments(operatorId, { role } = {}) {
+  const query = role === 'super_admin' && !operatorId
+    ? { status: 'active' }
+    : { operatorId, status: 'active' };
+  const findQuery = AdminAssignment.find(query).sort({ createdAt: -1 });
+  const populated = typeof findQuery.populate === 'function'
+    ? findQuery.populate('subjectId', 'title subjectCode slug status').populate('operatorId', 'email role status')
+    : findQuery;
+  const assignments = await populated.lean();
+  return assignments.map((a) => ({
+    ...a,
+    subject: a.subjectId && typeof a.subjectId === 'object' ? a.subjectId : undefined,
+    subjectId: a.subjectId && typeof a.subjectId === 'object' ? a.subjectId._id : a.subjectId,
+    subjectCode: a.subjectId && typeof a.subjectId === 'object' ? a.subjectId.subjectCode : undefined,
+    subjectName: a.subjectId && typeof a.subjectId === 'object' ? a.subjectId.title : undefined,
+  }));
 }
 
 export async function createAssignment(operatorId, subjectId, grantedBy) {
@@ -392,6 +461,13 @@ export async function createAssignment(operatorId, subjectId, grantedBy) {
     status: 'active',
   });
   await assignment.save();
+  await createAuditLog({
+    actorId: grantedBy,
+    action: 'assign_operator',
+    targetType: 'AdminAssignment',
+    targetId: assignment._id,
+    details: { operatorId, subjectId },
+  });
   return assignment.toSafeObject();
 }
 
@@ -406,16 +482,25 @@ export async function revokeAssignment(operatorId, subjectId, revokedBy) {
   assignment.status = 'revoked';
   assignment.revokedAt = new Date();
   await assignment.save();
+  await createAuditLog({
+    actorId: revokedBy,
+    action: 'revoke_assignment',
+    targetType: 'AdminAssignment',
+    targetId: assignment._id,
+    details: { operatorId, subjectId },
+  });
   return { message: 'Assignment revoked' };
 }
 
 export async function listAssignmentsForSubject(subjectId) {
-  const assignments = await AdminAssignment.find({
+  const findQuery = AdminAssignment.find({
     subjectId,
     status: 'active',
-  })
-    .sort({ createdAt: -1 })
-    .lean();
+  }).sort({ createdAt: -1 });
+  const populated = typeof findQuery.populate === 'function'
+    ? findQuery.populate('operatorId', 'email role status')
+    : findQuery;
+  const assignments = await populated.lean();
   return assignments;
 }
 
@@ -424,6 +509,9 @@ async function createAuditLog({
   action,
   targetType,
   targetId,
+  departmentId,
+  previousValue,
+  newValue,
   details,
   ipAddress,
 }) {
@@ -432,6 +520,9 @@ async function createAuditLog({
     action,
     targetType,
     targetId,
+    departmentId,
+    previousValue,
+    newValue,
     details,
     ipAddress,
   });
@@ -439,8 +530,28 @@ async function createAuditLog({
   return log.toSafeObject();
 }
 
-export async function auditLog({ actorId, action, targetType, targetId, details, ipAddress }) {
-  return createAuditLog({ actorId, action, targetType, targetId, details, ipAddress });
+export async function auditLog({
+  actorId,
+  action,
+  targetType,
+  targetId,
+  departmentId,
+  previousValue,
+  newValue,
+  details,
+  ipAddress,
+}) {
+  return createAuditLog({
+    actorId,
+    action,
+    targetType,
+    targetId,
+    departmentId,
+    previousValue,
+    newValue,
+    details,
+    ipAddress,
+  });
 }
 
 export async function createInvitation({ email, invitedBy, ipAddress }) {
@@ -483,17 +594,24 @@ export async function createInvitation({ email, invitedBy, ipAddress }) {
     ipAddress,
   });
 
-  return {
+  const response = {
     invitation: invitation.toSafeObject(),
-    token, // returned only for development/testing; in production send via email
   };
+  if (shouldExposeTestToken()) {
+    response.token = token;
+  }
+  return response;
 }
 
 export async function listInvitations(invitedBy) {
-  const invitations = await OperatorInvitation.find({ invitedBy })
-    .sort({ createdAt: -1 })
-    .lean();
-  return invitations;
+  const query = OperatorInvitation.find({ invitedBy });
+  const selected = typeof query.select === 'function' ? query.select('-token') : query;
+  const invitations = await selected.sort({ createdAt: -1 }).lean();
+  return invitations.map((inv) => {
+    const safe = { ...inv };
+    delete safe.token;
+    return safe;
+  });
 }
 
 export async function revokeInvitation(invitationId, revokedBy, ipAddress) {
@@ -648,23 +766,284 @@ export async function reactivateOperator(operatorId, reactivatedBy, ipAddress) {
   return { user: user.toSafeObject() };
 }
 
-export async function listAuditLogs({ actorId, action, targetType, page = 1, limit = 20 }) {
+export async function listAuditLogs({
+  actorId,
+  action,
+  targetType,
+  departmentId,
+  from,
+  to,
+  page = 1,
+  limit = 20,
+}) {
   const query = {};
   if (actorId) query.actorId = actorId;
   if (action) query.action = action;
   if (targetType) query.targetType = targetType;
+  if (departmentId) query.departmentId = departmentId;
+  if (from || to) {
+    query.createdAt = {};
+    if (from) {
+      const d = new Date(from);
+      if (!Number.isNaN(d.getTime())) query.createdAt.$gte = d;
+    }
+    if (to) {
+      const d = new Date(to);
+      if (!Number.isNaN(d.getTime())) {
+        d.setHours(23, 59, 59, 999);
+        query.createdAt.$lte = d;
+      }
+    }
+    if (Object.keys(query.createdAt).length === 0) delete query.createdAt;
+  }
 
-  const skip = (page - 1) * limit;
+  const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
+  const safePage = Math.max(Number(page) || 1, 1);
+  const skip = (safePage - 1) * safeLimit;
+  const findQuery = AuditLog.find(query)
+    .sort({ createdAt: -1 })
+    .skip(skip)
+    .limit(safeLimit);
+  const populated = typeof findQuery.populate === 'function'
+    ? findQuery.populate('actorId', 'email fullName role').populate('departmentId', 'name code')
+    : findQuery;
+
   const [logs, total] = await Promise.all([
-    AuditLog.find(query)
-      .sort({ createdAt: -1 })
-      .skip(skip)
-      .limit(limit)
-      .lean(),
+    populated.lean(),
     AuditLog.countDocuments(query),
   ]);
 
-  return { logs, total, page, limit, pages: Math.ceil(total / limit) };
+  return { logs, total, page: safePage, limit: safeLimit, pages: Math.ceil(total / safeLimit) };
+}
+
+export async function createAdminAccount({
+  email,
+  password,
+  fullName,
+  departmentId,
+  createdBy,
+  ipAddress,
+}) {
+  const existing = await User.findOne({ email }).lean();
+  if (existing) {
+    const err = new Error('Email already registered');
+    err.statusCode = 409;
+    err.code = 'DUPLICATE_RECORD';
+    throw err;
+  }
+
+  if (departmentId) {
+    const dept = await Discipline.findById(departmentId).lean();
+    if (!dept) {
+      const err = new Error('Assigned department not found');
+      err.statusCode = 400;
+      err.code = 'DEPARTMENT_NOT_FOUND';
+      throw err;
+    }
+  }
+
+  const user = new User({
+    email,
+    passwordHash: password,
+    fullName: fullName || undefined,
+    departmentId: departmentId || undefined,
+    role: 'operator',
+    status: 'active',
+    emailVerified: true,
+    createdBy,
+    updatedBy: createdBy,
+  });
+  await user.save();
+
+  await createAuditLog({
+    actorId: createdBy,
+    action: 'create_admin',
+    targetType: 'User',
+    targetId: user._id,
+    departmentId: departmentId || undefined,
+    newValue: { email: user.email, fullName: user.fullName, role: user.role, departmentId },
+    ipAddress,
+  });
+
+  return { user: user.toSafeObject() };
+}
+
+export async function updateAdminAccount(adminId, updates, updatedBy, ipAddress) {
+  const user = await User.findById(adminId);
+  if (!user) {
+    const err = new Error('Admin account not found');
+    err.statusCode = 404;
+    err.code = 'USER_NOT_FOUND';
+    throw err;
+  }
+  if (user.role !== 'operator') {
+    const err = new Error('Only department admin accounts can be modified here');
+    err.statusCode = 400;
+    err.code = 'NOT_OPERATOR';
+    throw err;
+  }
+
+  if (updates.departmentId) {
+    const dept = await Discipline.findById(updates.departmentId).lean();
+    if (!dept) {
+      const err = new Error('Assigned department not found');
+      err.statusCode = 400;
+      err.code = 'DEPARTMENT_NOT_FOUND';
+      throw err;
+    }
+  }
+
+  const previousValue = {
+    fullName: user.fullName,
+    departmentId: user.departmentId,
+    status: user.status,
+  };
+
+  if (updates.fullName !== undefined) user.fullName = updates.fullName;
+  if (updates.departmentId !== undefined) user.departmentId = updates.departmentId || undefined;
+  if (updates.status !== undefined) {
+    user.status = updates.status;
+    if (updates.status === 'suspended') {
+      await revokeAllSessions(user._id);
+    }
+  }
+  user.updatedBy = updatedBy;
+  await user.save();
+
+  await createAuditLog({
+    actorId: updatedBy,
+    action: 'update_admin',
+    targetType: 'User',
+    targetId: user._id,
+    departmentId: user.departmentId || undefined,
+    previousValue,
+    newValue: {
+      fullName: user.fullName,
+      departmentId: user.departmentId,
+      status: user.status,
+    },
+    ipAddress,
+  });
+
+  return { user: user.toSafeObject() };
+}
+
+export async function resetAdminPassword(adminId, newPassword, resetBy, ipAddress) {
+  const user = await User.findById(adminId);
+  if (!user) {
+    const err = new Error('Admin account not found');
+    err.statusCode = 404;
+    err.code = 'USER_NOT_FOUND';
+    throw err;
+  }
+  if (user.role !== 'operator') {
+    const err = new Error('Only department admin passwords can be reset here');
+    err.statusCode = 400;
+    err.code = 'NOT_OPERATOR';
+    throw err;
+  }
+
+  user.passwordHash = newPassword;
+  user.updatedBy = resetBy;
+  await user.save();
+  await revokeAllSessions(user._id);
+
+  await createAuditLog({
+    actorId: resetBy,
+    action: 'reset_admin_password',
+    targetType: 'User',
+    targetId: user._id,
+    departmentId: user.departmentId || undefined,
+    details: { email: user.email, sessionsRevoked: true },
+    ipAddress,
+  });
+
+  return { user: user.toSafeObject() };
+}
+
+export async function listAdmins({ departmentId, status } = {}) {
+  const query = { role: 'operator' };
+  if (departmentId) query.departmentId = departmentId;
+  if (status) query.status = status;
+
+  const users = await User.find(query)
+    .select('-passwordHash -emailVerificationToken -passwordResetToken')
+    .populate('departmentId', 'name code slug status')
+    .sort({ createdAt: -1 })
+    .lean();
+
+  const { Subject, Topic, TheoryContent, PYQ } = await import('../academic-catalogue/models.js');
+  const enriched = await Promise.all(
+    users.map(async (u) => {
+      const assignments = await AdminAssignment.find({ operatorId: u._id, status: 'active' }).lean();
+      const deptId = u.departmentId?._id || u.departmentId;
+      const deptCode = u.departmentId?.code;
+      const subjQuery = deptId
+        ? {
+            $or: [
+              { _id: { $in: assignments.map((a) => a.subjectId) } },
+              { disciplineId: deptId },
+              ...(deptCode ? [{ disciplineScopes: deptCode }] : []),
+            ],
+          }
+        : { _id: { $in: assignments.map((a) => a.subjectId) } };
+
+      const [subjectCount, topicCount, publishedTheory, pendingTheory, pyqCount] = await Promise.all([
+        Subject.countDocuments(subjQuery),
+        Topic.countDocuments({ createdBy: u._id }),
+        TheoryContent.countDocuments({ createdBy: u._id, status: 'published' }),
+        TheoryContent.countDocuments({ createdBy: u._id, status: 'in_review' }),
+        PYQ.countDocuments({ createdBy: u._id }),
+      ]);
+
+      return {
+        ...sanitizeUser(u),
+        department: u.departmentId && typeof u.departmentId === 'object' ? u.departmentId : null,
+        workload: {
+          directAssignments: assignments.length,
+          subjects: subjectCount,
+          topicsCreated: topicCount,
+          publishedTheory,
+          pendingReview: pendingTheory,
+          pyqsCreated: pyqCount,
+        },
+      };
+    })
+  );
+
+  return { admins: enriched, total: enriched.length };
+}
+
+export async function listUsers({ role, status, search, page = 1, limit = 20 } = {}) {
+  const query = {};
+  if (role) query.role = role;
+  if (status) query.status = status;
+  if (search) {
+    const escaped = String(search).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    query.email = { $regex: escaped, $options: 'i' };
+  }
+
+  const safeLimit = Math.min(Math.max(Number(limit) || 20, 1), 100);
+  const safePage = Math.max(Number(page) || 1, 1);
+  const skip = (safePage - 1) * safeLimit;
+
+  const findQuery = User.find(query);
+  const selected = typeof findQuery.select === 'function'
+    ? findQuery.select('-passwordHash -emailVerificationToken -passwordResetToken')
+    : findQuery;
+
+  const [users, total] = await Promise.all([
+    selected.sort({ createdAt: -1 }).skip(skip).limit(safeLimit).lean(),
+    User.countDocuments(query),
+  ]);
+
+  return {
+    users: users.map(sanitizeUser),
+    total,
+    page: safePage,
+    limit: safeLimit,
+    pages: Math.ceil(total / safeLimit),
+  };
 }
 
 /* ========== Student onboarding service ========== */

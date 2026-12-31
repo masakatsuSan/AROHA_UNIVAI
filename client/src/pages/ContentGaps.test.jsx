@@ -40,20 +40,21 @@ describe('ContentGaps', () => {
   });
 
   afterEach(() => {
-    vi.restoreAllMocks();
+    vi.clearAllMocks();
   });
 
   it('renders content gap summary', async () => {
     renderWithRouter(<ContentGaps />);
     await waitFor(() => {
-      expect(screen.getByText('Total Gaps: 5')).toBeInTheDocument();
+      expect(screen.getByText('Gap Summary')).toBeInTheDocument();
+      expect(screen.getByText('5')).toBeInTheDocument();
     });
   });
 
   it('shows loading state', () => {
     api.getContentGapSummary.mockImplementation(() => new Promise(() => {}));
     renderWithRouter(<ContentGaps />);
-    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(screen.getByText('Loading content gap report...')).toBeInTheDocument();
   });
 
   it('shows error state on failure', async () => {

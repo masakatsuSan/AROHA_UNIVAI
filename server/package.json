@@ -10,7 +10,7 @@
     "seed": "node scripts/seed.js",
     "validate": "node scripts/validate.js",
     "lint": "eslint .",
-    "test": "vitest run"
+    "test": "NODE_ENV=test vitest run"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

@@ -42,10 +42,9 @@ export function statusField(enumKey) {
 }
 
 export function updatedAtMiddleware(schema) {
-  schema.pre('save', function (next) {
+  schema.pre('save', function () {
     if (this.isModified() && !this.isNew) {
       this.updatedAt = new Date();
     }
-    next();
   });
 }

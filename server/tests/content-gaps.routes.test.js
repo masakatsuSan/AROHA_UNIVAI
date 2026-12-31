@@ -21,8 +21,7 @@ function mockSave() {
   return Promise.resolve(this);
 }
 
-function chainable(initialResult, store) {
-  const target = store || topicStore;
+function chainable(initialResult) {
   let result = initialResult;
   let skipN = 0;
   let limitN = null;
@@ -237,6 +236,32 @@ vi.mock('../src/modules/auth/policies.js', () => ({
     if (!req.user) {
       const err = new Error('Authentication required');
       err.statusCode = 401;
+      return next(err);
+    }
+    next();
+  },
+  requireRole: (...allowedRoles) => (req, res, next) => {
+    if (!req.user) {
+      const err = new Error('Authentication required');
+      err.statusCode = 401;
+      return next(err);
+    }
+    if (!allowedRoles.includes(req.user.role)) {
+      const err = new Error('Insufficient permissions');
+      err.statusCode = 403;
+      return next(err);
+    }
+    next();
+  },
+  requireSuperAdmin: (req, res, next) => {
+    if (!req.user) {
+      const err = new Error('Authentication required');
+      err.statusCode = 401;
+      return next(err);
+    }
+    if (req.user.role !== 'super_admin') {
+      const err = new Error('Insufficient permissions');
+      err.statusCode = 403;
       return next(err);
     }
     next();
